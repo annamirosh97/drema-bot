@@ -90,10 +90,18 @@ export function receiptJson(rub: number): string {
 // Строка, из которой считается подпись ссылки на оплату.
 //
 // Receipt встаёт между номером заказа и паролем и участвует в подписи
-// URL-кодированным — так написано на странице фискализации. Страница
-// про интерфейс оплаты говорит обтекаемо («минимизированный JSON»), и
-// это единственное место, где документация сама себе противоречит;
-// расхождение проверяется первым же тестовым платежом.
+// закодированным ОДИН раз. В самой ссылке он уходит закодированным
+// ДВА раза — и это не описка.
+//
+// В примере документации чек кладут в скрытое поле HTML-формы уже
+// закодированным, и той же строкой подписывают. Браузер при отправке
+// формы кодирует значение ещё раз, так что до Робокассы доезжает
+// двойное кодирование, она снимает один слой и сравнивает с подписью.
+// Мы собираем ссылку руками, браузер нам ничего не закодирует, и
+// второй слой приходится добавлять самим.
+//
+// Из-за этого первая версия получала ошибку 29: подписывали «%7B…», а
+// на провод уходило «{…», и Робокасса сверяла подпись с сырым JSON.
 export function paymentSignatureSource(
   invId: number,
   outSum: string,
@@ -119,17 +127,16 @@ export function buildPaymentLink(invId: number, rub: number): PaymentLink {
   }
 
   const outSum = formatOutSum(rub);
-  const receiptEncoded = encodeURIComponent(receiptJson(rub));
-  const signature = hash(paymentSignatureSource(invId, outSum, receiptEncoded));
+  // Один слой кодирования — для подписи, два — для ссылки.
+  const receiptSigned = encodeURIComponent(receiptJson(rub));
+  const signature = hash(paymentSignatureSource(invId, outSum, receiptSigned));
 
-  // Собираем вручную, а не через URLSearchParams: Receipt уже
-  // закодирован, и второе кодирование сделало бы подпись неверной.
   const params = [
     `MerchantLogin=${encodeURIComponent(env.ROBOKASSA_LOGIN)}`,
     `OutSum=${outSum}`,
     `InvId=${invId}`,
     `Description=${encodeURIComponent(PAYMENT_DESCRIPTION)}`,
-    `Receipt=${receiptEncoded}`,
+    `Receipt=${encodeURIComponent(receiptSigned)}`,
     `SignatureValue=${signature}`,
     "Culture=ru",
     "Encoding=utf-8",
