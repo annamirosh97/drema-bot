@@ -22,6 +22,15 @@ import {
   sendApprovedRecommendation,
 } from "../engine";
 import { renderPdf } from "../pdf/render";
+import {
+  paymentsEnabled,
+  resultOkBody,
+  signatureHint,
+  verifyResultSignature,
+} from "../payments/robokassa";
+import { logEvent } from "../events";
+import { texts } from "../texts";
+import { sendStatic } from "../send";
 import { PdfContent, ScheduleRow, ScheduleVariant } from "../paidPdf";
 import { RelaxationGroup, isRelaxationMemoReady, readRelaxationMemo } from "../prompts";
 import { renderOrderPage, renderPreview } from "./pages";
@@ -604,6 +613,19 @@ async function loadSupportThread(id: number): Promise<SupportThreadData | null> 
 export function startAdminServer(api: Api) {
   const app = express();
   app.use(express.urlencoded({ extended: false }));
+
+  // ── Уведомление об оплате от Робокассы ────────────────────────────
+  //
+  // Без авторизации: запрос приходит от платёжной системы, а не от
+  // человека, и защищает его подпись, а не пароль. Авторизация висит
+  // на /admin и сюда не достаёт.
+  //
+  // Метод в документации не зафиксирован: в кабинете выбран POST, но
+  // принимаем и GET — настройку можно сменить в кабинете, а потерянное
+  // уведомление об оплате стоит денег.
+  app.all("/payments/robokassa/result", (req, res) => {
+    void handleRobokassaResult(api, req, res);
+  });
 
   // ── Вход ──────────────────────────────────────────────────────────
   //
@@ -1632,6 +1654,146 @@ export function startAdminServer(api: Api) {
 
 // Ссылка на заказ для сообщений в Telegram. Без PUBLIC_BASE_URL ссылки
 // не будет — лучше её отсутствие, чем битый адрес.
+// ── Оплата: уведомление от Робокассы ────────────────────────────────
+//
+// Робокасса повторяет уведомление, пока не получит в ответ «OK{InvId}».
+// Поэтому отвечаем так во всех случаях, когда дальше повторять нечего:
+// оплата принята, уже принята раньше или сумма не та. Ответ 400 — это
+// просьба повторить, и он уместен только когда виноват запрос
+// (подпись не сошлась) или мы сами не готовы ответить.
+//
+// Порядок намеренно такой: сначала ответ, потом всё остальное.
+// Генерация плана идёт минуты, и держать соединение платёжной системы
+// открытым всё это время нельзя.
+async function handleRobokassaResult(api: Api, req: Request, res: Response): Promise<void> {
+  const text = (value: unknown) => (value == null ? "" : String(value));
+  // Параметры могут прийти и в теле, и в строке запроса: метод задаётся
+  // в кабинете магазина, а мы принимаем оба.
+  const source = { ...(req.query as Record<string, unknown>), ...(req.body ?? {}) };
+  const outSum = text(source.OutSum);
+  const invIdRaw = text(source.InvId);
+  const signature = text(source.SignatureValue);
+
+  if (!paymentsEnabled()) {
+    console.error("Робокасса прислала уведомление, но оплата в боте выключена — проверь переменные.");
+    res.status(503).type("text/plain").send("payments disabled");
+    return;
+  }
+
+  // Подпись считается по присланной сумме как есть: в бою она приходит
+  // с шестью знаками после точки, в тесте с двумя.
+  if (!verifyResultSignature(outSum, invIdRaw, signature)) {
+    console.warn(
+      `Робокасса: подпись не сошлась. InvId=${invIdRaw}, OutSum=${outSum}, подпись ${signatureHint(signature)}.`
+    );
+    const order = await findOrderByInvId(invIdRaw);
+    // Событие пишем, только если заказ нашёлся: у OfferEvent есть
+    // владелец, и выдумывать его по неподтверждённым данным нельзя.
+    if (order) await logEvent(order.telegramId, "payment_failed_signature");
+    res.status(400).type("text/plain").send("bad sign");
+    return;
+  }
+
+  const order = await findOrderByInvId(invIdRaw);
+  if (!order) {
+    console.error(`Робокасса: оплата по неизвестному заказу ${invIdRaw} на ${outSum}.`);
+    await notifyAdmin(api, `⚠️ Оплата по неизвестному заказу ${invIdRaw}, ${outSum} ₽`);
+    res.status(400).type("text/plain").send("order not found");
+    return;
+  }
+
+  // Сумму сравниваем числом, а не строкой: «990.000000» и «990.00» —
+  // одно и то же. Допуск на копейку закрывает погрешность разбора.
+  const paid = Number(outSum);
+  if (!Number.isFinite(paid) || Math.abs(paid - order.priceRub) > 0.01) {
+    console.error(`Робокасса: сумма ${outSum} не совпала с заказом #${order.id} (${order.priceRub} ₽).`);
+    await notifyAdmin(api, `⚠️ Сумма оплаты ${outSum} не совпадает с заказом #${order.id}`);
+    // Отвечаем OK: повторять такое уведомление незачем, разбираться
+    // всё равно человеку.
+    res.type("text/plain").send(resultOkBody(order.id));
+    return;
+  }
+
+  // Запоминаем до обновления: после него статус уже PAID, и «оплачен
+  // после отмены» было бы не отличить.
+  const wasCanceled = order.status === "CANCELED";
+
+  // Заказ забираем одним обновлением с проверкой статуса: два
+  // одновременных уведомления не должны запустить две генерации.
+  const claimed = await prisma.order.updateMany({
+    where: { id: order.id, status: { in: ["PENDING_PAYMENT", "CANCELED"] } },
+    data: {
+      status: "PAID",
+      paidAt: new Date(),
+      paidAmount: Math.round(paid),
+      paymentProvider: "ROBOKASSA",
+      isTestPayment: env.ROBOKASSA_TEST_MODE,
+    },
+  });
+
+  res.type("text/plain").send(resultOkBody(order.id));
+
+  if (claimed.count === 0) {
+    // Уже оплачен раньше или занят соседним уведомлением — всё, что
+    // нужно, уже сделано.
+    console.log(`Робокасса: повторное уведомление по заказу #${order.id}, статус ${order.status}.`);
+    return;
+  }
+
+  void afterPayment(api, order, paid, wasCanceled);
+}
+
+// Номер заказа у Робокассы — это id заказа: целое, уникальное и
+// совпадает с тем, что мы положили в ссылку.
+async function findOrderByInvId(invId: string) {
+  const id = Number(invId);
+  if (!Number.isInteger(id) || id < 1) return null;
+  return prisma.order.findUnique({ where: { id } });
+}
+
+async function notifyAdmin(api: Api, text: string): Promise<void> {
+  await api
+    .sendMessage(Number(env.ADMIN_TELEGRAM_ID), text)
+    .catch((error) => console.error("Не удалось сообщить админу об оплате:", error));
+}
+
+// Всё, что происходит после ответа платёжной системе. Ничего не бросает
+// наружу: ответ уже отправлен, и ронять процесс из-за несработавшего
+// сообщения нельзя.
+async function afterPayment(
+  api: Api,
+  order: { id: number; telegramId: bigint },
+  paid: number,
+  wasCanceled: boolean
+): Promise<void> {
+  const test = env.ROBOKASSA_TEST_MODE;
+
+  try {
+    await logEvent(order.telegramId, "payment_succeeded", { source: test ? "test" : "live" });
+  } catch (error) {
+    console.error("Не удалось записать событие оплаты:", error);
+  }
+
+  const session = await prisma.session.findUnique({ where: { telegramId: order.telegramId } });
+  if (session) {
+    await sendStatic(api, session.chatId, texts.orderPaid).catch((error) =>
+      console.error(`Не удалось сказать #${order.telegramId} об оплате:`, error)
+    );
+  }
+
+  const link = orderUrl(order.id);
+  await notifyAdmin(
+    api,
+    `💳 Оплачен заказ PDF #${order.id} · ${Math.round(paid)} ₽${test ? " · ТЕСТ" : ""}` +
+      (wasCanceled ? "\n\nОплачен после отмены." : "") +
+      (link ? `\n\n${link}` : "")
+  );
+
+  // Генерация идёт минуты и к ответу платёжной системе отношения не
+  // имеет: запускаем и не ждём.
+  void runPdfGeneration(api, order.id);
+}
+
 export function orderUrl(orderId: number): string | null {
   return env.PUBLIC_BASE_URL ? `${env.PUBLIC_BASE_URL}/admin/orders/${orderId}` : null;
 }
