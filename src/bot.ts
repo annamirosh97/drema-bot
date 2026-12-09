@@ -12,6 +12,7 @@ import { registerAdminCommands, handleAdminFlowMessage } from "./admin";
 import { startAdminServer } from "./web/server";
 import { startUpsellScheduler } from "./upsell";
 import { startFeedbackScheduler } from "./feedback";
+import { paymentsEnabled } from "./payments/robokassa";
 import { startQuizReminderScheduler } from "./quizReminders";
 import { startSupportBot } from "./support/bot";
 import { handleDataCommand, handleUnsubscribeCommand } from "./dataCommand";
@@ -129,6 +130,23 @@ async function main() {
       ? `Пользователей без согласия на обработку данных: ${withoutConsent}. Им оба экрана покажутся при следующем действии.`
       : "Все пользователи в базе уже отвечали на согласие об обработке данных."
   );
+
+  // Оплата плана. Выключена — не поломка, а штатный режим: бот тогда
+  // работает по-старому и собирает план сразу по кнопке «Купить».
+  // Сказать об этом в логах нужно: иначе «почему не просит оплату»
+  // выясняется методом исключения.
+  if (paymentsEnabled()) {
+    console.log(
+      env.ROBOKASSA_TEST_MODE
+        ? "Робокасса: ТЕСТОВЫЙ режим, настоящие деньги не списываются."
+        : "Робокасса: боевой режим."
+    );
+  } else {
+    console.warn(
+      "Робокасса не настроена: план собирается сразу по «Купить», без оплаты. " +
+        "Чтобы включить оплату, задай ROBOKASSA_LOGIN и пароли текущего режима."
+    );
+  }
 
   // Веб-админка живёт в этом же процессе. Если её переменные не заданы,
   // сервер всё равно поднимается, но админка отвечает 503 с объяснением.

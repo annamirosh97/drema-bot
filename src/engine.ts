@@ -46,6 +46,7 @@ import { PaidRedFlagError, PdfContent, generatePdfDraft } from "./paidPdf";
 import { renderPdf } from "./pdf/render";
 import { PROJECT_ROOT, isRelaxationMemoReady, readRelaxationMemo } from "./prompts";
 import { projectFile, sendCachedDocument, sendCachedPhoto, withCachedPhoto } from "./staticDocs";
+import { buildPaymentLink, paymentsEnabled } from "./payments/robokassa";
 
 // Гид «Азбука сна» — уходит каждому сразу после анкеты, пока готовится разбор.
 const GUIDE_PDF = "assets/guide/Dremius_azbuka_sna.pdf";
@@ -84,6 +85,7 @@ import {
   offerChoiceKeyboard,
   offerConsultCardKeyboard,
   offerPdfCardKeyboard,
+  paymentKeyboard,
   singleChoiceKeyboard,
   summaryKeyboard,
   howItWorksKeyboard,
@@ -2511,7 +2513,7 @@ async function handleBuy(ctx: Context, session: Session) {
   const existing = await prisma.order.findFirst({
     where: {
       telegramId: session.telegramId,
-      status: { in: ["GENERATING", "DRAFT_READY", "SENT"] },
+      status: { in: ["PAID", "GENERATING", "DRAFT_READY", "SENT"] },
     },
     orderBy: { createdAt: "desc" },
   });
@@ -2524,12 +2526,34 @@ async function handleBuy(ctx: Context, session: Session) {
     );
   }
 
-  const order = await createPdfOrder(session.telegramId);
+  // Заказ, который ждёт оплаты, переиспользуем: второй заказ на то же
+  // самое запутал бы и родителя, и статистику, а у Робокассы номер
+  // заказа одноразовый — по второму номеру оплата первого не зачтётся.
+  if (paymentsEnabled()) {
+    const pending = await prisma.order.findFirst({
+      where: { telegramId: session.telegramId, status: "PENDING_PAYMENT" },
+      orderBy: { createdAt: "desc" },
+    });
+    if (pending) {
+      await logOfferEvent(session.telegramId, "buy_repeat_click");
+      return sendPaymentLink(ctx, pending);
+    }
+  }
+
+  const order = await createPdfOrder(
+    session.telegramId,
+    paymentsEnabled() ? "PENDING_PAYMENT" : "GENERATING"
+  );
 
   // Нажатие на кнопку с ценой — это и есть принятие оферты: её условия
   // написаны прямо в карточке, над кнопкой. Записываем сразу после
   // создания заказа, чтобы запись ссылалась на его номер.
-  await saveConsent(ctx, {
+  //
+  // Не записалось — дальше не идём. Согласия, которого нет в журнале,
+  // для проверяющей стороны не существует, а вести человека к оплате
+  // по непринятой оферте нельзя. Заказ остаётся ждать оплаты и через
+  // неделю отменится сам; человеку saveConsent уже ответил.
+  const accepted = await saveConsent(ctx, {
     telegramId: session.telegramId,
     type: "OFFER_ACCEPTANCE",
     action: "GRANTED",
@@ -2540,6 +2564,12 @@ async function handleBuy(ctx: Context, session: Session) {
     telegramMessageId: ctx.callbackQuery?.message?.message_id,
     relatedOrderId: order.id,
   });
+  if (!accepted) return;
+
+
+  // Оплата включена — дальше ждём уведомления от Робокассы. Админу на
+  // этом шаге не пишем: заказ без оплаты ему ничего не говорит.
+  if (paymentsEnabled()) return sendPaymentLink(ctx, order);
 
   await replyStatic(ctx, texts.orderAccepted);
 
@@ -2547,22 +2577,53 @@ async function handleBuy(ctx: Context, session: Session) {
     .sendMessage(Number(env.ADMIN_TELEGRAM_ID), `🧾 Новый заказ PDF #${order.id} от #${session.telegramId}`)
     .catch((error) => console.error("Не удалось сообщить админу о заказе:", error));
 
-  // Создание заказа и его выполнение намеренно разделены: когда появится
-  // оплата, генерация будет запускаться по событию «заказ можно
-  // выполнять», а не прямо отсюда. Результата не ждём — обращения к
-  // модели идут десятки секунд, а бот обрабатывает сообщения по одному.
+  // Результата не ждём — обращения к модели идут десятки секунд, а бот
+  // обрабатывает сообщения по одному.
   void runPdfGeneration(ctx.api, order.id);
 }
 
-export async function createPdfOrder(telegramId: bigint) {
-  await logOfferEvent(telegramId, "order_generation_started");
+// Сообщение со ссылкой на оплату. Цену берём из заказа, а не из
+// переменной: по ссылке платят ту сумму, на которую заказ заведён, и
+// если цена в переменной изменится, старая ссылка останется рабочей.
+async function sendPaymentLink(ctx: Context, order: { id: number; priceRub: number; telegramId: bigint }) {
+  let link;
+  try {
+    link = buildPaymentLink(order.id, order.priceRub);
+  } catch (error) {
+    // Заказ уже создан, а ссылки нет: это наша поломка, и человек не
+    // должен остаться без ответа. Админу — отдельным сообщением.
+    console.error(`Не удалось собрать ссылку на оплату заказа #${order.id}:`, error);
+    await ctx.api
+      .sendMessage(
+        Number(env.ADMIN_TELEGRAM_ID),
+        `⚠️ Заказ PDF #${order.id}: не удалось собрать ссылку на оплату. Проверь переменные Робокассы, подробности в логах.`
+      )
+      .catch(() => {});
+    return replyStatic(ctx, texts.orderPaymentFailed);
+  }
+
+  await logOfferEvent(order.telegramId, "pay_link_shown");
+  return replyStatic(ctx, texts.orderPayment(escapeHtml(env.OFFER_URL)), {
+    reply_markup: paymentKeyboard(formatPrice(order.priceRub), link.url),
+    link_preview_options: { is_disabled: true },
+  });
+}
+
+// Статус задаёт вызывающий: по кнопке «Купить» при включённой оплате
+// заказ ждёт денег, а когда оплата выключена или план собирает админ
+// руками — сразу уходит в генерацию.
+export async function createPdfOrder(
+  telegramId: bigint,
+  status: "PENDING_PAYMENT" | "GENERATING" = "GENERATING"
+) {
+  if (status === "GENERATING") await logOfferEvent(telegramId, "order_generation_started");
   return prisma.order.create({
     data: {
       telegramId,
       attempt: await currentAttempt(telegramId),
       product: "PDF",
       priceRub: env.PDF_PRICE_RUB,
-      status: "GENERATING",
+      status,
     },
   });
 }
@@ -2626,6 +2687,10 @@ type OfferEventName =
   | "analysis_sent"
   | "analysis_send_failed"
   | "buy_repeat_click"
+  | "pay_link_shown"
+  | "payment_succeeded"
+  | "payment_failed_signature"
+  | "order_canceled_unpaid"
   | "order_generation_started"
   | "order_generation_failed"
   | "pdf_sent"
