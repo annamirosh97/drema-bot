@@ -196,8 +196,16 @@ enum Product {
   PDF
 }
 
-// PENDING_PAYMENT, PAID и REFUNDED заведены заранее: позже между «Купить» и
-// генерацией встанет оплата, и добавлять значения enum уже не придётся.
+// Кто подтвердил оплату: уведомление Робокассы или админ руками, когда
+// уведомление не дошло, а деньги в кабинете есть.
+enum PaymentProvider {
+  ROBOKASSA
+  MANUAL
+}
+
+// Между «Купить» и генерацией с 09.12.2026 стоит оплата через Робокассу:
+// заказ создаётся в PENDING_PAYMENT и становится PAID по уведомлению от
+// платёжной системы.
 enum OrderStatus {
   PENDING_PAYMENT
   PAID
@@ -225,7 +233,14 @@ model Order {
   canceledAt DateTime?
   failReason String? // почему FAILED: красный флаг или причина сбоя генерации
 
-  // Под будущую оплату: пока не заполняются.
+  // Оплата. paymentProvider пустой у заказов, созданных до подключения
+  // Робокассы, и у тех, что ещё ждут оплаты. paidAmount — сумма, которую
+  // прислала платёжная система: она может разойтись с priceRub, и тогда
+  // это видно, а не теряется.
+  paymentProvider   PaymentProvider?
+  paidAmount        Int?
+  isTestPayment     Boolean       @default(false)
+  // Остался от незавершённой интеграции с ЮKassa. Не заполняется.
   yookassaPaymentId String?
   paidAt            DateTime?
   refundedAt        DateTime?
@@ -616,6 +631,11 @@ enum OfferEventType {
   pdf_rating_rated
   pdf_rating_comment
   pdf_rating_comment_skipped
+  // Оплата персонального плана через Робокассу.
+  pay_link_shown
+  payment_succeeded
+  payment_failed_signature
+  order_canceled_unpaid
   // Меню бота. В отличие от воронки онбординга эти события пишутся
   // каждый раз, а не раз на человека: в /stats интересно, сколько раз
   // меню открывали, а не сколько людей его хоть раз видели.

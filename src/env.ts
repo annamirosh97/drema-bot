@@ -157,6 +157,24 @@ export const env = {
   // после первого человек так и не ответил.
   QUIZ_REMINDER_1_HOURS: parseInt(process.env.QUIZ_REMINDER_1_HOURS ?? "3", 10) || 3,
   QUIZ_REMINDER_2_HOURS: parseInt(process.env.QUIZ_REMINDER_2_HOURS ?? "24", 10) || 24,
+  // ── Робокасса ─────────────────────────────────────────────────────
+  //
+  // Секреты только отсюда: ни пароли, ни подписи целиком в логи не
+  // попадают. Если логин или пароли не заданы, оплата выключена и бот
+  // работает по-старому — генерация запускается сразу по «Купить».
+  ROBOKASSA_LOGIN: (process.env.ROBOKASSA_LOGIN ?? "").trim(),
+  ROBOKASSA_PASSWORD1: (process.env.ROBOKASSA_PASSWORD1 ?? "").trim(),
+  ROBOKASSA_PASSWORD2: (process.env.ROBOKASSA_PASSWORD2 ?? "").trim(),
+  ROBOKASSA_TEST_PASSWORD1: (process.env.ROBOKASSA_TEST_PASSWORD1 ?? "").trim(),
+  ROBOKASSA_TEST_PASSWORD2: (process.env.ROBOKASSA_TEST_PASSWORD2 ?? "").trim(),
+  // Алгоритм хеша должен совпадать с настройкой магазина в кабинете.
+  ROBOKASSA_HASH: (process.env.ROBOKASSA_HASH ?? "sha256").trim().toLowerCase(),
+  // По умолчанию тестовый режим: забытая переменная не должна означать
+  // приём настоящих денег. Боевой включается явным «false».
+  ROBOKASSA_TEST_MODE: (process.env.ROBOKASSA_TEST_MODE ?? "true") !== "false",
+  // Сколько суток ждать оплаты, прежде чем отменить заказ.
+  ROBOKASSA_UNPAID_DAYS: parseInt(process.env.ROBOKASSA_UNPAID_DAYS ?? "7", 10) || 7,
+
   // Бот поддержки — отдельный бот в этом же процессе. Без токена он
   // просто не поднимается, основной работает как обычно.
   // Username основного бота без «@»: подставляется там, где на него

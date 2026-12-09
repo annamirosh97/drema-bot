@@ -382,6 +382,12 @@ export function offerPdfCardKeyboard(price: string): InlineKeyboard {
     .text("← Назад", "offer_back");
 }
 
+// Кнопка-ссылка на страницу оплаты. Не callback: нажатие должно
+// открывать Робокассу, а не возвращаться в бот.
+export function paymentKeyboard(price: string, url: string): InlineKeyboard {
+  return new InlineKeyboard().url(`Оплатить ${price} ₽`, url);
+}
+
 // Карточка консультации. Имени специалиста на кнопке нет намеренно:
 // оно живёт в тексте карточки, а кнопка остаётся про формат услуги.
 export function offerConsultCardKeyboard(price: string): InlineKeyboard {
