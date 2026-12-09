@@ -18,12 +18,120 @@ function waitingPill(hours: number, status: string): string {
 }
 
 
+// ── Оплата ──────────────────────────────────────────────────────────
+
+export interface OrderPayment {
+  status: string;
+  priceRub: number;
+  paidAt: Date | null;
+  paidAmount: number | null;
+  provider: string | null;
+  isTest: boolean;
+  refundedAt: Date | null;
+}
+
+function when(date: Date | null): string {
+  return date ? date.toLocaleString("ru-RU") : "—";
+}
+
+const PROVIDERS: Record<string, string> = {
+  ROBOKASSA: "Робокасса",
+  MANUAL: "отмечено вручную",
+};
+
+// Блок оплаты: он нужен и на странице готового черновика, и на короткой
+// странице заказа, у которого черновика ещё нет.
+//
+// Номер в Робокассе — это номер заказа: мы передаём id как InvId, и
+// отдельного номера у платежа нет. Так и пишем, чтобы его не искали.
+export function paymentBlock(id: number, p: OrderPayment): string {
+  const waiting = p.status === "PENDING_PAYMENT";
+  const rows = [
+    html`<tr><th>Цена</th><td>${p.priceRub} ₽</td></tr>`,
+    p.paidAt
+      ? html`<tr><th>Оплачено</th><td>${when(p.paidAt)}${p.isTest ? " · ТЕСТ" : ""}</td></tr>`
+      : html`<tr><th>Оплата</th><td>${waiting ? "ждёт оплаты" : "нет"}</td></tr>`,
+    p.paidAmount !== null ? html`<tr><th>Сумма платежа</th><td>${p.paidAmount} ₽</td></tr>` : "",
+    p.provider ? html`<tr><th>Как подтверждена</th><td>${PROVIDERS[p.provider] ?? p.provider}</td></tr>` : "",
+    html`<tr><th>Номер в Робокассе</th><td>${id} (совпадает с номером заказа)</td></tr>`,
+    p.refundedAt ? html`<tr><th>Возврат</th><td>${when(p.refundedAt)}</td></tr>` : "",
+  ].join("");
+
+  const markPaid = waiting
+    ? html`<form method="post" action="/admin/orders/${id}/paid"
+            onsubmit="return confirm('Отметить заказ оплаченным? Это запустит сборку плана.')">
+          <button type="submit" class="secondary">Отметить оплаченным</button>
+        </form>`
+    : "";
+  const markRefund =
+    p.paidAt && !p.refundedAt
+      ? html`<form method="post" action="/admin/orders/${id}/refund"
+            onsubmit="return confirm('Отметить возврат? Сам возврат делается в кабинете Робокассы.')">
+          <button type="submit" class="secondary">Отметить возврат</button>
+        </form>`
+      : "";
+
+  const hint = waiting
+    ? html`<p class="muted">«Отметить оплаченным» — на случай, когда деньги в кабинете
+        Робокассы есть, а уведомление до бота не дошло. Родителю уйдёт
+        «оплата прошла», и план начнёт собираться.</p>`
+    : p.paidAt && !p.refundedAt
+      ? html`<p class="muted">Возврат делается в кабинете Робокассы. Кнопка только отмечает
+          его в базе, родителю бот ничего не пишет.</p>`
+      : "";
+
+  return html`<div class="card">
+    <h2>Оплата</h2>
+    <table class="kv">${raw(rows)}</table>
+    <div class="row-actions">${raw(markPaid + markRefund)}</div>
+    ${raw(hint)}
+  </div>`;
+}
+
+// Короткая страница заказа, у которого ещё нет черновика: до оплаты его
+// и не может быть. Без неё такой заказ в админке вообще не открыть.
+export function renderOrderPaymentPage(data: {
+  id: number;
+  telegramId: string;
+  parent: string;
+  createdAt: Date;
+  payment: OrderPayment;
+  justPaid: boolean;
+  justRefunded: boolean;
+}): string {
+  const banner = data.justPaid
+    ? html`<div class="banner">Заказ отмечен оплаченным, план собирается.</div>`
+    : data.justRefunded
+      ? html`<div class="banner">Возврат отмечен.</div>`
+      : "";
+
+  return page(
+    `Заказ #${data.id}`,
+    html`${raw(banner)}
+      <h1>Заказ #${data.id}</h1>
+      <p class="muted">
+        Создан ${when(data.createdAt)} ·
+        <a href="/admin/users/${data.telegramId}">${data.parent}</a>
+      </p>
+      ${raw(paymentBlock(data.id, data.payment))}
+      <div class="card">
+        <h2>План</h2>
+        <p class="muted">
+          Черновика ещё нет: он собирается после оплаты. Когда план будет
+          готов, на этой странице появится его содержимое.
+        </p>
+      </div>
+      <p><a href="/admin/orders">← К списку заказов</a></p>`
+  );
+}
+
 // ── Страница заказа ─────────────────────────────────────────────────
 
 export interface OrderPageData {
   id: number;
   telegramId: string;
   status: string;
+  payment: OrderPayment;
   createdAt: Date;
   generationCount: number;
   hasEdits: boolean;
@@ -224,6 +332,7 @@ export function renderOrderPage(data: OrderPageData): string {
         <a href="/admin/orders">ко всем заказам</a>
       </p>
       ${raw(banner)}${raw(sentBanner)}${raw(memoWarning)}
+      ${raw(paymentBlock(data.id, data.payment))}
       <div class="cols"><div>${raw(left)}</div><div>${raw(right)}</div></div>
       <script>${raw(script)}</script>`
   );

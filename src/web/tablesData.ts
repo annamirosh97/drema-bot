@@ -353,6 +353,19 @@ export interface OrderTableRow {
   pdfResult: string | null;
 }
 
+// Оплата одной строкой. Тест отдельно от обычной оплаты: тестовые
+// платежи не деньги, и путать их с выручкой нельзя.
+function payStatusOf(order: {
+  refundedAt: Date | null;
+  paidAt: Date | null;
+  isTestPayment: boolean;
+  status: string;
+}): string {
+  if (order.refundedAt) return "возврат";
+  if (order.paidAt) return order.isTestPayment ? "тест" : "оплачен";
+  return order.status === "PENDING_PAYMENT" ? "ждёт оплаты" : "не оплачен";
+}
+
 export interface OrderFilters {
   product: string;
   pay: string;
@@ -405,7 +418,7 @@ export async function loadOrdersTable(query: TableQuery, filters: OrderFilters) 
       parent: parentName(o.session),
       product: o.product,
       priceRub: o.priceRub,
-      payStatus: o.refundedAt ? "возврат" : o.paidAt ? "оплачен" : "не оплачен",
+      payStatus: payStatusOf(o),
       paidAt: o.paidAt,
       pdfStatus: pdfStatus(o),
       waiting: waitedText(from, o.sentAt),

@@ -357,9 +357,11 @@ const PRODUCTS: [string, string][] = [
 ];
 
 const PAY_STATUSES: [string, string][] = [
-  ["не оплачен", "не оплачен"],
+  ["ждёт оплаты", "ждёт оплаты"],
   ["оплачен", "оплачен"],
+  ["тест", "тест"],
   ["возврат", "возврат"],
+  ["не оплачен", "не оплачен"],
 ];
 
 const PDF_STATUSES: [string, string][] = [
@@ -415,7 +417,7 @@ export function renderOrdersTablePage(data: {
       <td>${LABEL(PRODUCTS, r.product)}</td>
       <td>${money(r.priceRub)}</td>
       <td>
-        <span class="${r.payStatus === "возврат" ? "pill warn" : "pill"}">${r.payStatus}</span>
+        <span class="${["возврат", "ждёт оплаты", "тест"].includes(r.payStatus) ? "pill warn" : "pill"}">${r.payStatus}</span>
       </td>
       <td class="muted">${when(r.paidAt)}</td>
       <td>${LABEL(PDF_STATUSES, r.pdfStatus)}</td>

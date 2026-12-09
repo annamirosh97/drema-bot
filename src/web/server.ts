@@ -33,7 +33,7 @@ import { texts } from "../texts";
 import { sendStatic } from "../send";
 import { PdfContent, ScheduleRow, ScheduleVariant } from "../paidPdf";
 import { RelaxationGroup, isRelaxationMemoReady, readRelaxationMemo } from "../prompts";
-import { renderOrderPage, renderPreview } from "./pages";
+import { renderOrderPage, renderOrderPaymentPage, renderPreview } from "./pages";
 import { renderConsultPage } from "./consultPages";
 import {
   ConsultStatusChange,
@@ -1213,8 +1213,29 @@ export function startAdminServer(api: Api) {
   });
 
   app.get("/admin/orders/:id", async (req, res) => {
-    const loaded = await loadOrder(Number(req.params.id));
-    if (!loaded) return res.status(404).send("Заказ не найден или черновик ещё не готов.");
+    const id = Number(req.params.id);
+    const loaded = await loadOrder(id);
+    if (!loaded) {
+      // Черновика нет — до оплаты его и не может быть. Показываем
+      // короткую страницу с оплатой: иначе заказ, ждущий денег, в
+      // админке вообще не открыть.
+      const order = await prisma.order.findUnique({
+        where: { id },
+        include: { session: { select: { firstName: true, username: true } } },
+      });
+      if (!order) return res.status(404).send("Заказ не найден.");
+      return res.send(
+        renderOrderPaymentPage({
+          id: order.id,
+          telegramId: String(order.telegramId),
+          parent: order.session?.username ? `@${order.session.username}` : order.session?.firstName ?? "родитель",
+          createdAt: order.createdAt,
+          payment: paymentOf(order),
+          justPaid: req.query.paid === "1",
+          justRefunded: req.query.refunded === "1",
+        })
+      );
+    }
 
     const { order, draft, recommendation } = loaded;
     const content = currentContent(draft);
@@ -1226,6 +1247,7 @@ export function startAdminServer(api: Api) {
         id: order.id,
         telegramId: String(order.telegramId),
         status: order.status,
+        payment: paymentOf(order),
         createdAt: order.createdAt,
         generationCount: draft.generationCount,
         hasEdits: draft.editedContent !== null,
@@ -1254,6 +1276,43 @@ export function startAdminServer(api: Api) {
           : null,
       })
     );
+  });
+
+  // Отметить оплаченным руками: деньги в кабинете Робокассы есть, а
+  // уведомление до бота не дошло. Дальше всё как при обычной оплате —
+  // сообщение родителю, уведомление админу, сборка плана.
+  app.post("/admin/orders/:id/paid", async (req, res) => {
+    const id = Number(req.params.id);
+    const order = await prisma.order.findUnique({ where: { id } });
+    if (!order) return res.status(404).send("Заказ не найден.");
+
+    const claimed = await prisma.order.updateMany({
+      where: { id, status: { in: ["PENDING_PAYMENT", "CANCELED"] } },
+      data: {
+        status: "PAID",
+        paidAt: new Date(),
+        paidAmount: order.priceRub,
+        paymentProvider: "MANUAL",
+        isTestPayment: env.ROBOKASSA_TEST_MODE,
+      },
+    });
+    if (claimed.count === 0) return res.redirect(`/admin/orders/${id}`);
+
+    await logAdminAction(adminId(req), "order_marked_paid", "order", String(id));
+    void afterPayment(api, order, order.priceRub, order.status === "CANCELED");
+    res.redirect(`/admin/orders/${id}?paid=1`);
+  });
+
+  // Отметить возврат. Сам возврат делается в кабинете Робокассы, здесь
+  // только отметка: родителю бот ничего не пишет.
+  app.post("/admin/orders/:id/refund", async (req, res) => {
+    const id = Number(req.params.id);
+    const updated = await prisma.order.updateMany({
+      where: { id, paidAt: { not: null }, refundedAt: null },
+      data: { status: "REFUNDED", refundedAt: new Date() },
+    });
+    if (updated.count) await logAdminAction(adminId(req), "order_marked_refunded", "order", String(id));
+    res.redirect(`/admin/orders/${id}?refunded=1`);
   });
 
   app.post("/admin/orders/:id/save", async (req, res) => {
@@ -1654,6 +1713,27 @@ export function startAdminServer(api: Api) {
 
 // Ссылка на заказ для сообщений в Telegram. Без PUBLIC_BASE_URL ссылки
 // не будет — лучше её отсутствие, чем битый адрес.
+// Оплата заказа одной строкой для страниц админки.
+function paymentOf(order: {
+  status: string;
+  priceRub: number;
+  paidAt: Date | null;
+  paidAmount: number | null;
+  paymentProvider: string | null;
+  isTestPayment: boolean;
+  refundedAt: Date | null;
+}) {
+  return {
+    status: order.status,
+    priceRub: order.priceRub,
+    paidAt: order.paidAt,
+    paidAmount: order.paidAmount,
+    provider: order.paymentProvider,
+    isTest: order.isTestPayment,
+    refundedAt: order.refundedAt,
+  };
+}
+
 // ── Оплата: уведомление от Робокассы ────────────────────────────────
 //
 // Робокасса повторяет уведомление, пока не получит в ответ «OK{InvId}».

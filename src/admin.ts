@@ -813,6 +813,7 @@ export function registerAdminCommands(bot: Bot) {
       completed,
       pdRecords,
       events,
+      payments,
       orders,
       consults,
       healthExitRows,
@@ -835,6 +836,12 @@ export function registerAdminCommands(bot: Bot) {
         select: { telegramId: true, action: true },
       }),
       prisma.offerEvent.findMany({ select: { telegramId: true, type: true } }),
+      // Оплаты: конверсию считаем за всё время, как и остальную
+      // воронку оффера, а выручку — за выбранный период.
+      prisma.order.findMany({
+        where: { paidAt: { not: null } },
+        select: { telegramId: true, paidAt: true, paidAmount: true, isTestPayment: true },
+      }),
       prisma.order.groupBy({ by: ["status"], _count: true }),
       prisma.consultRequest.groupBy({ by: ["status"], _count: true }),
       // Обезличенный счётчик ухода с экрана здоровья: по дням, без
@@ -918,6 +925,14 @@ export function registerAdminCommands(bot: Bot) {
     const line = (label: string, who: Set<string>, card: Set<string>) =>
       `${label}: ${who.size} (${pct(who.size, shown.size)} от показов, ` +
       `${pct(who.size, card.size)} от открывших карточку)`;
+
+    // Оплатившие — по людям, как и «Купили план»: один человек мог
+    // оплатить дважды, конверсия от этого не растёт.
+    const paidUsers = new Set(payments.map((p) => String(p.telegramId)));
+    const revenue = payments
+      .filter((p) => !p.isTestPayment && p.paidAt && p.paidAt >= since)
+      .reduce((sum, p) => sum + (p.paidAmount ?? 0), 0);
+    const testPayments = payments.filter((p) => p.isTestPayment).length;
 
     const boughtAfterExample = [...bought].filter((id) => sawExample.has(id)).length;
     const withoutExample = [...shown].filter((id) => !sawExample.has(id));
@@ -1037,6 +1052,8 @@ export function registerAdminCommands(bot: Bot) {
         `Смотрели пример плана: ${sawExample.size} (${pct(sawExample.size, shown.size)})\n` +
         `«Пока не нужно»: ${skipped.size} (${pct(skipped.size, shown.size)})\n\n` +
         `${line("Купили план", bought, pdfCard)}\n` +
+        `Оплатили: ${paidUsers.size} (${pct(paidUsers.size, bought.size)} от нажавших «Купить»)\n` +
+        `Выручка за ${days} дн.: ${revenue} ₽${testPayments ? ` · тестовых платежей: ${testPayments}` : ""}\n` +
         `${line("Записались на консультацию", signedUp, consultCard)}\n\n` +
         `Из тех, кто смотрел пример: ${boughtAfterExample} из ${sawExample.size} (${pct(boughtAfterExample, sawExample.size)})\n` +
         `Из тех, кто не смотрел: ${boughtWithoutExample} из ${withoutExample.length} (${pct(boughtWithoutExample, withoutExample.length)})\n\n` +

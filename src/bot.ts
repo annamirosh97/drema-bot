@@ -13,6 +13,7 @@ import { startAdminServer } from "./web/server";
 import { startUpsellScheduler } from "./upsell";
 import { startFeedbackScheduler } from "./feedback";
 import { paymentsEnabled } from "./payments/robokassa";
+import { startUnpaidOrdersScheduler } from "./payments/unpaid";
 import { startQuizReminderScheduler } from "./quizReminders";
 import { startSupportBot } from "./support/bot";
 import { handleDataCommand, handleUnsubscribeCommand } from "./dataCommand";
@@ -160,6 +161,9 @@ async function main() {
   startFeedbackScheduler(bot.api);
   // Напоминания тем, кто остановился посреди анкеты: через 3 и 24 часа.
   startQuizReminderScheduler(bot.api);
+  // Заказы, которые так и не оплатили: через неделю отменяются, чтобы
+  // не занимать человеку кнопку «Купить».
+  startUnpaidOrdersScheduler();
   // Бот поддержки — отдельный бот в этом же процессе. Запускаем до
   // bot.start(): тот не возвращается, пока основной бот живёт. Без
   // токена поддержка просто не поднимается.

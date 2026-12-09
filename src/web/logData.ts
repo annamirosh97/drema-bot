@@ -48,6 +48,7 @@ export const ACTION_LABELS: Record<string, string> = {
   pdf_resend_failed: "Повтор отправки плана не удался",
   pdf_regenerated: "План перегенерирован",
   order_marked_paid: "Заказ отмечен оплаченным",
+  order_marked_refunded: "Отмечен возврат",
   receipt_issued: "Чек выбит",
   consult_contacted: "София связалась",
   consult_diary_received: "Дневник сна получен",
