@@ -371,6 +371,78 @@ async function handleCard(bot: Bot, ctx: Context) {
 
 // ── Запуск ──────────────────────────────────────────────────────────
 
+// Самопроверка при старте. Отвечает на три вопроса, каждый из которых
+// выглядит снаружи одинаково — «уведомления не приходят»:
+//
+// 1. Какой бот сейчас работает. Токен и имя задаются разными
+//    переменными, и после смены бота SUPPORT_BOT_USERNAME легко
+//    остаётся старым. Тогда родители из меню уходят к прежнему боту, а
+//    он никем не обслуживается: сообщений не видит никто.
+// 2. Привязана ли группа. Привязка живёт в базе (Setting.supportGroupId),
+//    а не в переменных: без неё бот отвечает родителю, а в группу не
+//    уходит ничего.
+// 3. Есть ли бот в этой группе и с какими правами. Привязка — это
+//    просто id чата, она не знает, какой бот в нём состоит. Новый бот в
+//    старую группу сам не попадает.
+async function reportSupportSetup(bot: Bot, info: { id: number; username?: string }) {
+  console.log(
+    `Бот поддержки @${info.username} запущен (id ${info.id}). ` +
+      `Отвечать и привязывать группу могут: ${env.SUPPORT_ADMIN_IDS.join(", ")}.`
+  );
+
+  const expected = env.SUPPORT_BOT_USERNAME;
+  if (expected && expected.toLowerCase() !== (info.username ?? "").toLowerCase()) {
+    console.warn(
+      `⚠️ Работает @${info.username}, а родителей из меню отправляют к @${expected} ` +
+        `(SUPPORT_BOT_USERNAME). Их сообщения уйдут к другому боту. ` +
+        `Поправьте SUPPORT_BOT_USERNAME или SUPPORT_BOT_TOKEN.`
+    );
+  }
+
+  const groupId = await getSupportGroupId().catch(() => null);
+  if (!groupId) {
+    console.warn(
+      "⚠️ Группа поддержки НЕ привязана: обращения будут копиться. " +
+        "Отправьте /bind в группе с включёнными темами."
+    );
+    return;
+  }
+
+  // Проверяем саму группу: привязка могла остаться от прежнего бота.
+  try {
+    const chat = await bot.api.getChat(groupId);
+    const title = "title" in chat ? chat.title : "без названия";
+    const forum = "is_forum" in chat && chat.is_forum;
+    const me = await bot.api.getChatMember(groupId, info.id);
+
+    const problems: string[] = [];
+    if (!forum) problems.push("в группе выключены темы");
+    if (me.status !== "administrator") {
+      problems.push(`бот в группе не администратор (${me.status})`);
+    } else {
+      if (!me.can_manage_topics) problems.push("нет права управлять темами");
+      if (!me.can_pin_messages) problems.push("нет права закреплять сообщения");
+    }
+
+    console.log(`Группа поддержки привязана: ${groupId} («${title}»).`);
+    if (problems.length) {
+      console.warn(
+        `⚠️ Обращения в группу не дойдут: ${problems.join(", ")}. ` +
+          `Поправьте в настройках группы и отправьте /bind.`
+      );
+    }
+  } catch (error) {
+    // Самая частая причина — бота в этой группе нет: так бывает после
+    // замены бота, потому что привязка хранит только id чата.
+    console.warn(
+      `⚠️ Группа ${groupId} привязана, но проверить её не удалось: ` +
+        `${error instanceof Error ? error.message : error}. ` +
+        `Скорее всего, @${info.username} не состоит в этой группе — добавьте его ` +
+        `администратором и отправьте /bind.`
+    );
+  }
+}
+
 export function startSupportBot(): void {
   if (!env.SUPPORT_BOT_TOKEN) {
     console.log("SUPPORT_BOT_TOKEN не задан — бот поддержки не запускается.");
@@ -463,24 +535,7 @@ export function startSupportBot(): void {
   // его падение не должно ронять процесс целиком.
   void bot
     .start({
-      onStart: async (info) => {
-        console.log(
-          `Бот поддержки @${info.username} запущен. ` +
-            `Отвечать и привязывать группу могут: ${env.SUPPORT_ADMIN_IDS.join(", ")}.`
-        );
-        // Привязка группы живёт в базе (Setting.supportGroupId), а не в
-        // переменных окружения, и без неё обращения родителей просто
-        // копятся: бот отвечает человеку, а в группу ничего не уходит.
-        // Со стороны это выглядит как «уведомления не работают», поэтому
-        // состояние привязки говорим прямо при старте.
-        const groupId = await getSupportGroupId().catch(() => null);
-        console.log(
-          groupId
-            ? `Группа поддержки привязана: ${groupId}.`
-            : "Группа поддержки НЕ привязана: обращения будут копиться. " +
-                "Отправьте /bind в группе с включёнными темами."
-        );
-      },
+      onStart: (info) => void reportSupportSetup(bot, info),
     })
     .catch((error) => console.error("Бот поддержки не запустился:", error));
 }
