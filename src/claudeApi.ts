@@ -15,6 +15,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { env } from "./env";
 import { METHODOLOGY_ANALYSIS } from "./methodology-analysis";
 import { VOICE_PROMPT } from "./voicePrompt";
+import { wrapParentAnswers, injectionWarnings } from "./parentText";
 
 // ── Цены ────────────────────────────────────────────────────────────
 
@@ -238,6 +239,15 @@ function splitByMarkers(text: string): { message1: string; message2: string } {
   return { message1, message2 };
 }
 
+// Предупреждения, при которых разбор не уходит родителю автоматически:
+// видимый мусор в тексте и попытка управлять моделью. Лишние тире сюда
+// не входят — они видны по счётчику, но родителю не мешают.
+const HOLD_HINTS = ["разметка", "служебный тег", "похоже на указания"];
+
+export function needsReview(warnings: string[]): boolean {
+  return warnings.some((w) => HOLD_HINTS.some((hint) => w.includes(hint)));
+}
+
 function collectWarnings(message1: string, message2: string): string[] {
   const warnings: string[] = [];
   for (const [label, body] of [
@@ -294,7 +304,7 @@ export async function generateRecommendationDraft(
       step: "analysis",
       model: env.ANALYSIS_MODEL,
       system: METHODOLOGY_ANALYSIS,
-      userText: `Вот заполненная анкета:\n\n${prepText}`,
+      userText: `Вот заполненная анкета.\n\n${wrapParentAnswers(prepText)}`,
       sessionId,
     });
     usage.push(result.usage);
@@ -344,7 +354,14 @@ export async function generateRecommendationDraft(
     message1: writerResult.message1,
     message2: writerResult.message2,
     usage,
-    warnings: collectWarnings(writerResult.message1, writerResult.message2),
+    warnings: [
+      ...collectWarnings(writerResult.message1, writerResult.message2),
+      // Явная попытка управлять моделью через свободные поля анкеты.
+      // Метки и правило в промпте такую попытку должны выдержать, но
+      // проверять это на живом родителе мы не будем: разбор дождётся
+      // человека. См. needsReview ниже.
+      ...injectionWarnings(prepText),
+    ],
   };
 }
 

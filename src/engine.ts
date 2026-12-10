@@ -3,6 +3,7 @@ import { prisma } from "./prisma";
 import { env } from "./env";
 import { formatPrice, photos, texts } from "./texts";
 import { buildPrepText, safeGetQuestion } from "./prep";
+import { needsReview } from "./claudeApi";
 import { replyPhotoStatic, replyStatic, sendStatic } from "./send";
 import { allowedToSend } from "./consents";
 import { MENU_CALLBACKS, sendDocs, sendMenu, sendSupport, sendTeam } from "./menu";
@@ -1800,9 +1801,7 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
     // только при видимом мусоре в тексте — разметка или протёкший
     // служебный тег. Лишние тире к этому не относятся: их видно по
     // счётчику, но родителю они не мешают.
-    const dirty = draft.warnings.some(
-      (w) => w.includes("разметка") || w.includes("служебный тег")
-    );
+    const dirty = needsReview(draft.warnings);
 
     if (env.ANALYSIS_AUTOSEND && !dirty) {
       const session = await prisma.session.findUnique({ where: { telegramId } });
@@ -1832,7 +1831,10 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
       adminChatId,
       `${formatUsageLine(draft.usage)}\nВыводы анализа: /analysis ${telegramId}${warningLine}\n\n` +
         (dirty
-          ? `⚠️ Не отправлено автоматически: в тексте остался мусор. Поправь и отправь.\n\n`
+          ? draft.warnings.some((w) => w.includes("похоже на указания"))
+            ? `⚠️ Не отправлено автоматически: в ответах анкеты похоже на попытку управлять моделью. ` +
+              `Прочитай разбор и выводы (/analysis ${telegramId}) перед отправкой.\n\n`
+            : `⚠️ Не отправлено автоматически: в тексте остался мусор. Поправь и отправь.\n\n`
           : "") +
         `Отправить как есть: /approve ${telegramId}\nНаписать свою версию: /send ${telegramId}`
     );

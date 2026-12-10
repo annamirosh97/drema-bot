@@ -16,6 +16,7 @@ import { env } from "./env";
 import { ApiCallUsage, callClaude, formatUsageLine } from "./claudeApi";
 import { METHODOLOGY_TACTICS } from "./methodology-tactics";
 import { NORMS } from "./methodology-norms";
+import { wrapParentAnswers } from "./parentText";
 import {
   PLAN_PROMPT,
   RelaxationGroup,
@@ -190,7 +191,7 @@ function buildPlanUserMessage(input: FreeAnalysisInput): string {
     input.analysis,
     "",
     "=== ОТВЕТЫ АНКЕТЫ ===",
-    input.questionnaire,
+    wrapParentAnswers(input.questionnaire),
     "",
     "=== СООБЩЕНИЕ 1, УЖЕ ОТПРАВЛЕННОЕ РОДИТЕЛЮ (разбор режима) ===",
     input.message1,
