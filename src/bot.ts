@@ -19,12 +19,20 @@ import { startSupportBot } from "./support/bot";
 import { handleDataCommand, handleUnsubscribeCommand } from "./dataCommand";
 import { loadLegalDocuments } from "./legalDocs";
 import { countUsersWithoutPdConsent } from "./consents";
+import { installTelegramRetries } from "./telegramRetry";
 
 const bot = new Bot(env.BOT_TOKEN);
 
 // Трансформер видит все исходящие вызовы: 403 «бота остановили» будет
 // записан событием независимо от того, откуда шла отправка.
 trackBlockedUsers(bot.api);
+
+// Повторы при 429 и 5xx от Telegram. В grammY установленный позже
+// трансформер оказывается внешним, так что повторы оборачивают трекер
+// блокировок и он видит каждую попытку. На учёт блокировок это не
+// влияет: 403 плагин не повторяет, и человек отмечается с первого
+// отказа.
+installTelegramRetries(bot.api);
 
 // Про race condition, которая ломала анкету в Make при быстрых повторных
 // сообщениях от одного пользователя: bot.start() ниже — это простой

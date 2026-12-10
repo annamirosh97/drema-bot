@@ -14,6 +14,7 @@ import { env } from "../env";
 import { supportTexts } from "./texts";
 import { logEvent } from "../events";
 import { trackBlockedUsers } from "../blockedTracker";
+import { installTelegramRetries } from "../telegramRetry";
 import type { CardIdentity } from "./card";
 import {
   closeTopic,
@@ -378,6 +379,7 @@ export function startSupportBot(): void {
 
   const bot = new Bot(env.SUPPORT_BOT_TOKEN);
   trackBlockedUsers(bot.api);
+  installTelegramRetries(bot.api);
 
   // Диагностика по группе: по этим строкам видно, доходят ли до бота
   // обновления оттуда, от кого они и считается ли человек своим. В

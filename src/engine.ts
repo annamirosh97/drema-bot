@@ -2546,9 +2546,19 @@ async function handleDecline(ctx: Context, session: Session) {
 // Повторное «Купить» не создаёт второй заказ: отвечаем по статусу
 // существующего.
 async function handleBuy(ctx: Context, session: Session) {
+  // Заказы смотрим только в пределах текущего прохождения анкеты.
+  //
+  // Раньше искали за всё время, и один купленный план закрывал покупку
+  // навсегда: родитель, который прошёл анкету заново через три месяца,
+  // видел «ваш план уже отправлен» и купить новый не мог никак. План
+  // всегда собирается по тому прохождению, за которое заплатили
+  // (Order.attempt), так что новое прохождение — это и новый заказ.
+  const attempt = session.attempt;
+
   const existing = await prisma.order.findFirst({
     where: {
       telegramId: session.telegramId,
+      attempt,
       status: { in: ["PAID", "GENERATING", "DRAFT_READY", "SENT"] },
     },
     orderBy: { createdAt: "desc" },
@@ -2565,9 +2575,12 @@ async function handleBuy(ctx: Context, session: Session) {
   // Заказ, который ждёт оплаты, переиспользуем: второй заказ на то же
   // самое запутал бы и родителя, и статистику, а у Робокассы номер
   // заказа одноразовый — по второму номеру оплата первого не зачтётся.
+  //
+  // Переиспользуем тоже в пределах прохождения: по ссылке из прошлого
+  // прохождения собрался бы план по переписанным ответам.
   if (paymentsEnabled()) {
     const pending = await prisma.order.findFirst({
-      where: { telegramId: session.telegramId, status: "PENDING_PAYMENT" },
+      where: { telegramId: session.telegramId, attempt, status: "PENDING_PAYMENT" },
       orderBy: { createdAt: "desc" },
     });
     if (pending) {
