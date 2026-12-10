@@ -1795,9 +1795,45 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
     await sendLongMessage(api, BigInt(adminChatId), formatDraftMessage(texts.draftHeading2, draft.message2), true);
 
     const warningLine = draft.warnings.length ? `\n\n⚠️ ${draft.warnings.join("; ")}` : "";
+
+    // Автоотправка: разбор уходит родителю сразу, без проверки. Держим
+    // только при видимом мусоре в тексте — разметка или протёкший
+    // служебный тег. Лишние тире к этому не относятся: их видно по
+    // счётчику, но родителю они не мешают.
+    const dirty = draft.warnings.some(
+      (w) => w.includes("разметка") || w.includes("служебный тег")
+    );
+
+    if (env.ANALYSIS_AUTOSEND && !dirty) {
+      const session = await prisma.session.findUnique({ where: { telegramId } });
+      try {
+        if (!session) throw new Error("нет сессии, некуда отправлять");
+        await sendApprovedRecommendation(api, telegramId, session.chatId);
+        await api.sendMessage(
+          adminChatId,
+          `✅ Разбор #${telegramId} отправлен автоматически.\n${formatUsageLine(draft.usage)}` +
+            `\nВыводы анализа: /analysis ${telegramId}${warningLine}`
+        );
+      } catch (error) {
+        // Отправить не вышло — разбор остаётся черновиком, и его можно
+        // отправить руками. Молчать нельзя: родитель ждёт.
+        const reason = error instanceof Error ? error.message : String(error);
+        console.error(`Не удалось отправить разбор #${telegramId} автоматически:`, error);
+        await api.sendMessage(
+          adminChatId,
+          `⚠️ Разбор #${telegramId} не ушёл автоматически.\n\nПричина: ${reason}\n\n` +
+            `Отправить как есть: /approve ${telegramId}\nНаписать свою версию: /send ${telegramId}`
+        );
+      }
+      return;
+    }
+
     await api.sendMessage(
       adminChatId,
       `${formatUsageLine(draft.usage)}\nВыводы анализа: /analysis ${telegramId}${warningLine}\n\n` +
+        (dirty
+          ? `⚠️ Не отправлено автоматически: в тексте остался мусор. Поправь и отправь.\n\n`
+          : "") +
         `Отправить как есть: /approve ${telegramId}\nНаписать свою версию: /send ${telegramId}`
     );
   } catch (error) {
