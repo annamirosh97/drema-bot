@@ -19,7 +19,7 @@ import type { CardIdentity } from "./card";
 import {
   closeTopic,
   ensureTopic,
-  sendCard,
+  refreshCard,
   getOrCreateThread,
   getSupportGroupId,
   reopenTopic,
@@ -103,6 +103,9 @@ async function handleParentMessage(bot: Bot, ctx: Context) {
 
   const groupId = await getSupportGroupId();
   let topicId = thread.topicId;
+  // Была ли тема до этого сообщения: у новой карточка только что ушла
+  // свежей, и обновлять её незачем.
+  const hadTopic = Boolean(thread.topicId);
 
   if (groupId) {
     // Тему могли удалить руками — тогда заводим новую с пометкой.
@@ -151,6 +154,16 @@ async function handleParentMessage(bot: Bot, ctx: Context) {
 
     if (message.media_group_id) collectAlbum(message.media_group_id, message.message_id, flush);
     else await flush([message.message_id]);
+
+    // Карточка в шапке темы собирается заново: за время переписки
+    // родитель мог пройти анкету, купить план или записаться на
+    // консультацию, и отвечать по устаревшей справке — хуже, чем по
+    // пустой. Делаем после пересылки, чтобы сбой карточки не задержал
+    // само сообщение.
+    if (hadTopic) {
+      const current = await prisma.supportThread.findUnique({ where: { telegramId } });
+      if (current) await refreshCard(bot.api, current, who);
+    }
   }
 
   const updated = await prisma.supportThread.update({
@@ -366,7 +379,7 @@ async function handleCard(bot: Bot, ctx: Context) {
   const thread = await prisma.supportThread.findFirst({ where: { topicId } });
   if (!thread) return ctx.reply(supportTexts.noThreadHere);
 
-  await sendCard(bot.api, groupId, topicId, { telegramId: thread.telegramId });
+  await refreshCard(bot.api, thread, { telegramId: thread.telegramId });
 }
 
 // ── Запуск ──────────────────────────────────────────────────────────

@@ -107,11 +107,53 @@ export async function sendCard(
       parse_mode: "HTML",
       link_preview_options: { is_disabled: true },
     });
+    // Номер запоминаем, чтобы в следующий раз править эту же карточку, а
+    // не слать новую.
+    await prisma.supportThread
+      .updateMany({
+        where: { telegramId: who.telegramId },
+        data: { cardMessageId: message.message_id },
+      })
+      .catch((error) => console.error("Не удалось запомнить карточку:", error));
     await api
       .pinChatMessage(groupId, message.message_id, { disable_notification: true })
       .catch((error) => console.error("Не удалось закрепить карточку:", error));
   } catch (error) {
     console.error("Не удалось отправить карточку:", error);
+  }
+}
+
+// Обновляет карточку в шапке темы. Правим на месте: карточка — это
+// справка, а не событие, и в длинной переписке новая копия каждый раз
+// только мешала бы. Закрепление при правке сохраняется.
+//
+// Если править нечего (тема заведена до 10.12.2026, карточку удалили
+// руками), присылаем новую и запоминаем её.
+export async function refreshCard(
+  api: Api,
+  thread: SupportThread,
+  who: CardIdentity
+): Promise<void> {
+  const groupId = await getSupportGroupId();
+  if (!groupId || !thread.topicId) return;
+
+  if (!thread.cardMessageId) {
+    return sendCard(api, groupId, thread.topicId, who);
+  }
+
+  try {
+    await api.editMessageText(groupId, thread.cardMessageId, await buildSupportCard(who), {
+      parse_mode: "HTML",
+      link_preview_options: { is_disabled: true },
+    });
+  } catch (error) {
+    // Данные не изменились — Telegram отвечает ошибкой, и это не повод
+    // присылать новую карточку: в шапке и так всё верно.
+    const text = error instanceof Error ? error.message : String(error);
+    if (text.includes("message is not modified")) return;
+
+    console.error("Не удалось обновить карточку, присылаю новую:", text);
+    await sendCard(api, groupId, thread.topicId, who);
   }
 }
 
