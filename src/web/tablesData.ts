@@ -337,6 +337,9 @@ export interface OrderTableRow {
   parent: string;
   product: string;
   priceRub: number;
+  // Цена без скидки и код: по заказу должно быть видно, с чего считали.
+  basePriceRub: number | null;
+  promoCode: string | null;
   payStatus: string;
   paidAt: Date | null;
   pdfStatus: string;
@@ -371,11 +374,18 @@ export interface OrderFilters {
   pay: string;
   pdf: string;
   receipt: string;
+  promo: string;
 }
 
 export function parseOrderFilters(query: Record<string, unknown>): OrderFilters {
   const str = (k: string) => (typeof query[k] === "string" ? (query[k] as string).trim() : "");
-  return { product: str("product"), pay: str("pay"), pdf: str("pdf"), receipt: str("receipt") };
+  return {
+    product: str("product"),
+    pay: str("pay"),
+    pdf: str("pdf"),
+    receipt: str("receipt"),
+    promo: str("promo"),
+  };
 }
 
 export async function loadOrdersTable(query: TableQuery, filters: OrderFilters) {
@@ -393,6 +403,7 @@ export async function loadOrdersTable(query: TableQuery, filters: OrderFilters) 
       include: {
         draft: { select: { approvedAt: true } },
         session: { select: { firstName: true, username: true } },
+        promoCode: { select: { code: true } },
       },
     }),
     // Отправлен ли бесплатный разбор того же прохождения: по ТЗ это
@@ -418,6 +429,8 @@ export async function loadOrdersTable(query: TableQuery, filters: OrderFilters) 
       parent: parentName(o.session),
       product: o.product,
       priceRub: o.priceRub,
+      basePriceRub: o.basePriceRub,
+      promoCode: o.promoCode?.code ?? null,
       payStatus: payStatusOf(o),
       paidAt: o.paidAt,
       pdfStatus: pdfStatus(o),
@@ -432,6 +445,7 @@ export async function loadOrdersTable(query: TableQuery, filters: OrderFilters) 
     };
   });
 
+  if (filters.promo) rows = rows.filter((r) => r.promoCode === filters.promo);
   if (filters.pay) rows = rows.filter((r) => r.payStatus === filters.pay);
   if (filters.pdf) rows = rows.filter((r) => r.pdfStatus === filters.pdf);
 

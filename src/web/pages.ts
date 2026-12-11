@@ -23,6 +23,12 @@ function waitingPill(hours: number, status: string): string {
 export interface OrderPayment {
   status: string;
   priceRub: number;
+  // Цена без скидки есть у всех заказов с ноября 2026; у старых её нет,
+  // и тогда показывать нечего.
+  basePriceRub: number | null;
+  promoCodeId: number | null;
+  promoCode: string | null;
+  promoDiscount: string | null;
   paidAt: Date | null;
   paidAmount: number | null;
   provider: string | null;
@@ -37,6 +43,7 @@ function when(date: Date | null): string {
 const PROVIDERS: Record<string, string> = {
   ROBOKASSA: "Робокасса",
   MANUAL: "отмечено вручную",
+  PROMO: "промокод, без оплаты",
 };
 
 // Блок оплаты: он нужен и на странице готового черновика, и на короткой
@@ -46,8 +53,21 @@ const PROVIDERS: Record<string, string> = {
 // отдельного номера у платежа нет. Так и пишем, чтобы его не искали.
 export function paymentBlock(id: number, p: OrderPayment): string {
   const waiting = p.status === "PENDING_PAYMENT";
+  // Цена по промокоду показывается двумя строками: сколько стоит план и
+  // сколько человек заплатил. Одна строка «Цена: 0 ₽» выглядела бы как
+  // ошибка в базе.
+  const priceRows = p.promoCode
+    ? html`<tr><th>Цена без скидки</th><td>${p.basePriceRub ?? p.priceRub} ₽</td></tr>
+        <tr><th>Цена по промокоду</th><td>${p.priceRub === 0 ? "бесплатно" : `${p.priceRub} ₽`}</td></tr>
+        <tr><th>Промокод</th><td>${raw(
+          p.promoCodeId
+            ? html`<a href="/admin/promos/${p.promoCodeId}">${p.promoCode}</a>`
+            : escape(p.promoCode)
+        )}${p.promoDiscount ? ` · ${p.promoDiscount}` : ""}</td></tr>`
+    : html`<tr><th>Цена</th><td>${p.priceRub} ₽</td></tr>`;
+
   const rows = [
-    html`<tr><th>Цена</th><td>${p.priceRub} ₽</td></tr>`,
+    priceRows,
     p.paidAt
       ? html`<tr><th>Оплачено</th><td>${when(p.paidAt)}${p.isTest ? " · ТЕСТ" : ""}</td></tr>`
       : html`<tr><th>Оплата</th><td>${waiting ? "ждёт оплаты" : "нет"}</td></tr>`,

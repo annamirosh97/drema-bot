@@ -396,6 +396,52 @@ export function buildQuizReminderBlock(
   return lines.join("\n");
 }
 
+// ── Промокоды в /stats ──────────────────────────────────────────────
+
+// Ввели код, создали заказ, оплатили, выручка — по каждому коду.
+// События берутся за период, как вся воронка; заказы — тоже, иначе
+// «ввели» и «оплатили» считались бы от разных недель.
+//
+// Выручка по промокодам входит в общую: это те же деньги. Бесплатные
+// планы показываются отдельной строкой и в выручку не идут — платежа
+// по ним не было.
+export function promoBlock(data: {
+  codes: { code: string; type: string; percent: number | null; maxUses: number | null }[];
+  usedByCode: Map<string, number>;
+  events: { type: string; source: string | null }[];
+  orders: { code: string | null; paidAt: Date | null; priceRub: number; isTestPayment: boolean }[];
+  days: number;
+}): string {
+  if (!data.codes.length) return "Промокоды: не создано ни одного.";
+
+  const byCode = (type: string, code: string) =>
+    data.events.filter((e) => e.type === type && (e.source ?? "").split(":")[0] === code);
+
+  const lines = data.codes.map((c) => {
+    const entered = byCode("promo_entered", c.code);
+    const failed = entered.filter((e) => (e.source ?? "").split(":")[1] !== "ok").length;
+    const orders = data.orders.filter((o) => o.code === c.code);
+    const paid = orders.filter((o) => o.paidAt && o.priceRub > 0 && !o.isTestPayment);
+    const free = orders.filter((o) => o.paidAt && o.priceRub === 0);
+    const revenue = paid.reduce((sum, o) => sum + o.priceRub, 0);
+
+    const discount = c.type === "FREE" ? "бесплатно" : `−${c.percent ?? 0}%`;
+    const limit = c.maxUses === null ? "без лимита" : `лимит ${c.maxUses}`;
+    const result =
+      c.type === "FREE"
+        ? `бесплатных планов: ${free.length}`
+        : `оплатили: ${paid.length} · выручка: ${revenue} ₽`;
+
+    return (
+      `  ${c.code} · ${discount} · использовано ${data.usedByCode.get(c.code) ?? 0} · ${limit}\n` +
+      `    вводили: ${entered.length}${failed ? ` (неудачно: ${failed})` : ""}\n` +
+      `    заказов по коду: ${orders.length} · ${result}`
+    );
+  });
+
+  return `Промокоды за ${data.days} дн.:\n${lines.join("\n")}`;
+}
+
 // ── Обратная связь в /stats ─────────────────────────────────────────
 
 const ANALYSIS_LABELS: Record<string, string> = {
@@ -824,6 +870,9 @@ export function registerAdminCommands(bot: Bot) {
       drafts,
       consultRows,
       quizStops,
+      promoCodes,
+      promoUsed,
+      promoOrders,
     ] = await Promise.all([
       prisma.session.count(),
       prisma.session.count({ where: { status: "completed" } }),
@@ -840,7 +889,13 @@ export function registerAdminCommands(bot: Bot) {
       // воронку оффера, а выручку — за выбранный период.
       prisma.order.findMany({
         where: { paidAt: { not: null } },
-        select: { telegramId: true, paidAt: true, paidAmount: true, isTestPayment: true },
+        select: {
+          telegramId: true,
+          paidAt: true,
+          paidAmount: true,
+          isTestPayment: true,
+          priceRub: true,
+        },
       }),
       prisma.order.groupBy({ by: ["status"], _count: true }),
       prisma.consultRequest.groupBy({ by: ["status"], _count: true }),
@@ -885,6 +940,25 @@ export function registerAdminCommands(bot: Bot) {
         where: { reminder1SentAt: { gte: since } },
         select: { reminder1QuestionNumber: true },
       }),
+      prisma.promoCode.findMany({
+        orderBy: { createdAt: "asc" },
+        select: { id: true, code: true, type: true, percent: true, maxUses: true },
+      }),
+      // Использования — за всё время: это про лимит кода, а не про
+      // период. Остальное в блоке — за период, как вся воронка.
+      prisma.promoRedemption.findMany({
+        where: { usedAt: { not: null } },
+        select: { promoCodeId: true, usedAt: true },
+      }),
+      prisma.order.findMany({
+        where: { promoCodeId: { not: null }, createdAt: { gte: since } },
+        select: {
+          priceRub: true,
+          paidAt: true,
+          isTestPayment: true,
+          promoCode: { select: { code: true } },
+        },
+      }),
     ]);
 
     const healthExits = healthExitRows.reduce((sum, row) => sum + row.count, 0);
@@ -928,11 +1002,36 @@ export function registerAdminCommands(bot: Bot) {
 
     // Оплатившие — по людям, как и «Купили план»: один человек мог
     // оплатить дважды, конверсия от этого не растёт.
-    const paidUsers = new Set(payments.map((p) => String(p.telegramId)));
+    // Бесплатный план по промокоду — не платёж: в «Оплатили» он не
+    // идёт, иначе конверсия в деньги росла бы от раздачи кодов. Такие
+    // заказы видны отдельной строкой в блоке промокодов.
+    const paidUsers = new Set(
+      payments.filter((p) => p.priceRub > 0).map((p) => String(p.telegramId))
+    );
     const revenue = payments
       .filter((p) => !p.isTestPayment && p.paidAt && p.paidAt >= since)
       .reduce((sum, p) => sum + (p.paidAmount ?? 0), 0);
     const testPayments = payments.filter((p) => p.isTestPayment).length;
+
+    const codeById = new Map(promoCodes.map((c) => [c.id, c.code]));
+    const usedByCode = new Map<string, number>();
+    for (const row of promoUsed) {
+      const code = codeById.get(row.promoCodeId);
+      if (code) usedByCode.set(code, (usedByCode.get(code) ?? 0) + 1);
+    }
+
+    const promoText = promoBlock({
+      codes: promoCodes,
+      usedByCode,
+      events: funnelEvents,
+      orders: promoOrders.map((o) => ({
+        code: o.promoCode?.code ?? null,
+        paidAt: o.paidAt,
+        priceRub: o.priceRub,
+        isTestPayment: o.isTestPayment,
+      })),
+      days,
+    });
 
     const boughtAfterExample = [...bought].filter((id) => sawExample.has(id)).length;
     const withoutExample = [...shown].filter((id) => !sawExample.has(id));
@@ -1054,6 +1153,7 @@ export function registerAdminCommands(bot: Bot) {
         `${line("Купили план", bought, pdfCard)}\n` +
         `Оплатили: ${paidUsers.size} (${pct(paidUsers.size, bought.size)} от нажавших «Купить»)\n` +
         `Выручка за ${days} дн.: ${revenue} ₽${testPayments ? ` · тестовых платежей: ${testPayments}` : ""}\n` +
+        `${promoText}\n` +
         `${line("Записались на консультацию", signedUp, consultCard)}\n\n` +
         `Из тех, кто смотрел пример: ${boughtAfterExample} из ${sawExample.size} (${pct(boughtAfterExample, sawExample.size)})\n` +
         `Из тех, кто не смотрел: ${boughtWithoutExample} из ${withoutExample.length} (${pct(boughtWithoutExample, withoutExample.length)})\n\n` +

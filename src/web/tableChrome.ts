@@ -163,6 +163,7 @@ export function crossLinks(current: string): string {
     ["/admin/attempts", "прохождения"],
     ["/admin/analyses", "разборы"],
     ["/admin/orders", "заказы"],
+    ["/admin/promos", "промокоды"],
     ["/admin/consults", "консультации"],
     ["/admin/consent-log", "согласия"],
     ["/admin/support", "поддержка"],

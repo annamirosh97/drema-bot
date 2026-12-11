@@ -2163,9 +2163,12 @@ export async function handleResetCommand(ctx: Context) {
   // Порядок важен только для заявок: ссылка на них у предложения со
   // скидкой снимается сама (onDelete: SetNull), но пусть сначала уйдёт
   // предложение. Черновики и отзывы по заказам удаляются каскадом.
-  const [events, orders, consults] = await prisma.$transaction([
+  const [events, orders, promos, consults] = await prisma.$transaction([
     prisma.offerEvent.deleteMany({ where: { telegramId } }),
     prisma.order.deleteMany({ where: { telegramId } }),
+    // Использования промокодов: иначе бесплатный код на себе можно
+    // проверить только один раз за всю жизнь бота.
+    prisma.promoRedemption.deleteMany({ where: { telegramId } }),
     prisma.consultRequest.deleteMany({ where: { telegramId } }),
     prisma.upsellOffer.deleteMany({ where: { telegramId } }),
     prisma.quizReminder.deleteMany({ where: { telegramId } }),
@@ -2185,6 +2188,7 @@ export async function handleResetCommand(ctx: Context) {
       status: "onboarding",
       currentQuestionNumber: null,
       resumeStage: null,
+      pendingPromoCodeId: null,
       tempSelections: [],
       yellowFlags: [],
       // Прохождения начинаются заново: ответов в базе больше нет, и
@@ -2207,7 +2211,8 @@ export async function handleResetCommand(ctx: Context) {
   await replyStatic(
     ctx,
     `Чистый лист. Удалено: событий ${events.count}, заказов ${orders.count}, ` +
-      `заявок ${consults.count}, плюс ответы анкеты, разборы, прохождения, ` +
+      `заявок ${consults.count}, использований промокодов ${promos.count}, ` +
+      `плюс ответы анкеты, разборы, прохождения, ` +
       `напоминания и запланированные вопросы о впечатлениях.` +
       `\n\nЖурнал согласий не тронут — он только пополняется.${consentLine}`
   );

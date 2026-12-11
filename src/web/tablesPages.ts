@@ -408,14 +408,30 @@ export function renderOrdersTablePage(data: {
   chrome: ChromeData;
   rows: OrderTableRow[];
   totals: OrderTotals;
-  filters: { product: string; pay: string; pdf: string; receipt: string };
+  filters: { product: string; pay: string; pdf: string; receipt: string; promo: string };
+  // Коды для фильтра: список берётся из базы, а не из заказов, иначе
+  // новый код не выбрать, пока по нему никто не купил.
+  promoCodes: string[];
 }): string {
   const rows = data.rows.map(
     (r) => html`<tr>
       <td><a href="/admin/orders/${r.id}">#${r.id}</a></td>
       <td><a href="/admin/users/${r.telegramId}">${r.parent}</a></td>
       <td>${LABEL(PRODUCTS, r.product)}</td>
-      <td>${money(r.priceRub)}</td>
+      <td>
+        ${raw(
+          r.promoCode && r.basePriceRub && r.basePriceRub !== r.priceRub
+            ? html`<s class="muted">${money(r.basePriceRub)}</s> ${money(r.priceRub)}`
+            : escape(money(r.priceRub))
+        )}
+      </td>
+      <td>
+        ${raw(
+          r.promoCode
+            ? html`<a href="/admin/promos?code=${r.promoCode}">${r.promoCode}</a>`
+            : "—"
+        )}
+      </td>
       <td>
         <span class="${["возврат", "ждёт оплаты", "тест"].includes(r.payStatus) ? "pill warn" : "pill"}">${r.payStatus}</span>
       </td>
@@ -443,6 +459,7 @@ export function renderOrdersTablePage(data: {
           <th>${raw(sortHeader(data.chrome, "parent", "Родитель"))}</th>
           <th>Продукт</th>
           <th>${raw(sortHeader(data.chrome, "price", "Сумма"))}</th>
+          <th>Промокод</th>
           <th>Оплата</th>
           <th>${raw(sortHeader(data.chrome, "paid", "Оплачен"))}</th>
           <th>План</th>
@@ -460,6 +477,12 @@ export function renderOrdersTablePage(data: {
     select("pay", data.filters.pay, PAY_STATUSES, "любая оплата"),
     select("pdf", data.filters.pdf, PDF_STATUSES, "любой статус плана"),
     select("receipt", data.filters.receipt, RECEIPTS, "любой чек"),
+    select(
+      "promo",
+      data.filters.promo,
+      data.promoCodes.map((code) => [code, code] as [string, string]),
+      "любой промокод"
+    ),
   ].join("");
 
   return tablePage({

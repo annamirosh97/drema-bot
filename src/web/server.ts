@@ -98,6 +98,15 @@ import {
   type ChromeData,
 } from "./tableChrome";
 import {
+  loadPromoCard,
+  loadPromos,
+  parsePromoForm,
+  promoCodeList,
+  promoDiscountText,
+  renderPromoCardPage,
+  renderPromosPage,
+} from "./promoPages";
+import {
   loadAnalyses,
   loadAttempts,
   loadConsentLog,
@@ -149,7 +158,10 @@ function currentContent(draft: { aiContent: unknown; editedContent: unknown }): 
 }
 
 async function loadOrder(id: number) {
-  const order = await prisma.order.findUnique({ where: { id }, include: { draft: true } });
+  const order = await prisma.order.findUnique({
+    where: { id },
+    include: { draft: true, promoCode: true },
+  });
   if (!order?.draft) return null;
 
   const recommendation = await prisma.recommendation.findUnique({
@@ -1009,10 +1021,13 @@ export function startAdminServer(api: Api) {
       res,
       "drema-orders.csv",
       csvOf(
-        ["order_id", "telegram_id", "parent", "product", "price_rub", "pay_status",
+        ["order_id", "telegram_id", "parent", "product", "base_price_rub", "price_rub",
+         "promo_code", "pay_status",
          "paid_at_msk", "pdf_status", "waited", "analysis_sent", "receipt_status", "receipt_url"],
         data.all.map((r) => [
-          String(r.id), r.telegramId, r.parent, r.product, String(r.priceRub), r.payStatus,
+          String(r.id), r.telegramId, r.parent, r.product,
+          r.basePriceRub === null ? "" : String(r.basePriceRub),
+          String(r.priceRub), r.promoCode ?? "", r.payStatus,
           r.paidAt ? formatMoscow(r.paidAt, true) : "", r.pdfStatus, r.waiting,
           r.analysisSent ? "yes" : "no", r.receiptStatus, r.receiptUrl ?? "",
         ])
@@ -1195,7 +1210,10 @@ export function startAdminServer(api: Api) {
     const q = req.query as Record<string, unknown>;
     const query = parseTableQuery(q, "created");
     const filters = parseOrderFilters(q);
-    const data = await loadOrdersTable(query, filters);
+    const [data, promoCodes] = await Promise.all([
+      loadOrdersTable(query, filters),
+      promoCodeList(),
+    ]);
     res.type("html").send(
       renderOrdersTablePage({
         chrome: {
@@ -1209,8 +1227,92 @@ export function startAdminServer(api: Api) {
         rows: data.rows,
         totals: data.totals,
         filters,
+        promoCodes,
       })
     );
+  });
+
+  // ── Промокоды ─────────────────────────────────────────────────────
+
+  app.get("/admin/promos", async (req, res) => {
+    res.type("html").send(
+      renderPromosPage({
+        rows: await loadPromos(),
+        error: typeof req.query.error === "string" ? req.query.error : undefined,
+        created: typeof req.query.created === "string" ? req.query.created : undefined,
+        // Из таблицы заказов приходят со ?code=: отмечаем строку, за
+        // которой человек пришёл.
+        highlight: typeof req.query.code === "string" ? req.query.code : undefined,
+      })
+    );
+  });
+
+  app.post("/admin/promos", async (req, res) => {
+    const form = parsePromoForm(req.body as Record<string, unknown>, true);
+    if (form.error) {
+      return res.redirect(`/admin/promos?error=${encodeURIComponent(form.error)}`);
+    }
+
+    const existing = await prisma.promoCode.findUnique({ where: { code: form.code! } });
+    if (existing) {
+      return res.redirect(
+        `/admin/promos?error=${encodeURIComponent(`Код ${form.code} уже есть.`)}&code=${form.code}`
+      );
+    }
+
+    await prisma.promoCode.create({
+      data: {
+        code: form.code!,
+        type: form.type!,
+        percent: form.percent ?? null,
+        maxUses: form.maxUses ?? null,
+        validUntil: form.validUntil ?? null,
+        note: form.note ?? null,
+      },
+    });
+    res.redirect(`/admin/promos?created=${form.code}`);
+  });
+
+  app.get("/admin/promos/:id", async (req, res) => {
+    const data = await loadPromoCard(Number(req.params.id), req.query.saved === "1");
+    if (!data) return res.status(404).send("Промокод не найден.");
+    res.type("html").send(renderPromoCardPage(data));
+  });
+
+  // Правятся только лимит, срок и заметка. Код и размер скидки — нет:
+  // по ним уже могли купить, и менять их задним числом значит менять
+  // условия сделки, которая состоялась.
+  app.post("/admin/promos/:id", async (req, res) => {
+    const id = Number(req.params.id);
+    const form = parsePromoForm(req.body as Record<string, unknown>, false);
+    if (form.error) {
+      return res.redirect(`/admin/promos?error=${encodeURIComponent(form.error)}`);
+    }
+
+    const promo = await prisma.promoCode.findUnique({ where: { id } });
+    if (!promo) return res.status(404).send("Промокод не найден.");
+
+    await prisma.promoCode.update({
+      where: { id },
+      data: {
+        maxUses: form.maxUses ?? null,
+        validUntil: form.validUntil ?? null,
+        note: form.note ?? null,
+      },
+    });
+    res.redirect(`/admin/promos/${id}?saved=1`);
+  });
+
+  app.post("/admin/promos/:id/active", async (req, res) => {
+    const id = Number(req.params.id);
+    const promo = await prisma.promoCode.findUnique({ where: { id } });
+    if (!promo) return res.status(404).send("Промокод не найден.");
+
+    await prisma.promoCode.update({
+      where: { id },
+      data: { active: String((req.body as Record<string, unknown>).active ?? "") === "1" },
+    });
+    res.redirect(`/admin/promos/${id}?saved=1`);
   });
 
   app.get("/admin/orders/:id", async (req, res) => {
@@ -1222,7 +1324,10 @@ export function startAdminServer(api: Api) {
       // админке вообще не открыть.
       const order = await prisma.order.findUnique({
         where: { id },
-        include: { session: { select: { firstName: true, username: true } } },
+        include: {
+          session: { select: { firstName: true, username: true } },
+          promoCode: true,
+        },
       });
       if (!order) return res.status(404).send("Заказ не найден.");
       return res.send(
@@ -1718,15 +1823,21 @@ export function startAdminServer(api: Api) {
 function paymentOf(order: {
   status: string;
   priceRub: number;
+  basePriceRub?: number | null;
   paidAt: Date | null;
   paidAmount: number | null;
   paymentProvider: string | null;
   isTestPayment: boolean;
   refundedAt: Date | null;
+  promoCode?: { id: number; code: string; type: string; percent: number | null } | null;
 }) {
   return {
     status: order.status,
     priceRub: order.priceRub,
+    basePriceRub: order.basePriceRub ?? null,
+    promoCodeId: order.promoCode?.id ?? null,
+    promoCode: order.promoCode?.code ?? null,
+    promoDiscount: order.promoCode ? promoDiscountText(order.promoCode) : null,
     paidAt: order.paidAt,
     paidAmount: order.paidAmount,
     provider: order.paymentProvider,
