@@ -28,7 +28,7 @@ export type PromoResult = "ok" | PromoFailure;
 
 export type PromoCheck =
   | { ok: true; promo: PromoCode; priceRub: number; basePriceRub: number }
-  | { ok: false; reason: PromoFailure };
+  | { ok: false; reason: PromoFailure; code?: string };
 
 // Цена без скидки — всегда текущая цена плана. Её же записываем в
 // заказ: по заказу должно быть видно, с чего считали скидку.
@@ -81,7 +81,7 @@ export async function checkPromo(telegramId: bigint, raw: string): Promise<Promo
   }
 
   if (promo.validUntil && promo.validUntil.getTime() <= Date.now()) {
-    return { ok: false, reason: "expired" };
+    return { ok: false, reason: "expired", code: promo.code };
   }
 
   // «Вы уже использовали» важнее «код закончился»: человеку нужно
@@ -89,10 +89,10 @@ export async function checkPromo(telegramId: bigint, raw: string): Promise<Promo
   const mine = await prisma.promoRedemption.findUnique({
     where: { promoCodeId_telegramId: { promoCodeId: promo.id, telegramId } },
   });
-  if (mine?.usedAt) return { ok: false, reason: "already_used" };
+  if (mine?.usedAt) return { ok: false, reason: "already_used", code: promo.code };
 
   if (promo.maxUses !== null && (await usedCount(promo.id)) >= promo.maxUses) {
-    return { ok: false, reason: "limit" };
+    return { ok: false, reason: "limit", code: promo.code };
   }
 
   const base = basePriceRub();
@@ -109,6 +109,49 @@ export async function checkSavedPromo(
   const promo = await prisma.promoCode.findUnique({ where: { id: promoCodeId } });
   if (!promo) return { ok: false, reason: "not_found" };
   return checkPromo(telegramId, promo.code);
+}
+
+// Код принят: запоминаем его у человека и отмечаем, что он его взял.
+// usedAt не ставим — использованием считается заказ, а его ещё нет.
+//
+// Один заказ — один код: новый введённый код заменяет сохранённый, а
+// повторный ввод того же кода обновляет ту же строку, а не создаёт
+// вторую (на паре «код + человек» стоит уникальность).
+export async function applyPromo(telegramId: bigint, promo: PromoCode): Promise<void> {
+  await prisma.promoRedemption.upsert({
+    where: { promoCodeId_telegramId: { promoCodeId: promo.id, telegramId } },
+    create: { promoCodeId: promo.id, telegramId },
+    update: { appliedAt: new Date() },
+  });
+  await prisma.session.update({
+    where: { telegramId },
+    data: { pendingPromoCodeId: promo.id },
+  });
+}
+
+export async function clearPendingPromo(telegramId: bigint): Promise<void> {
+  await prisma.session.update({
+    where: { telegramId },
+    data: { pendingPromoCodeId: null },
+  });
+}
+
+// Код, сохранённый у человека, если он всё ещё действует. Перестал
+// действовать — забываем его и возвращаем null: карточка покажет
+// обычную цену, и сообщать об этом отдельно не нужно.
+export async function pendingPromo(session: {
+  telegramId: bigint;
+  pendingPromoCodeId: number | null;
+}): Promise<Extract<PromoCheck, { ok: true }> | null> {
+  if (!session.pendingPromoCodeId) return null;
+  const check = await checkSavedPromo(session.telegramId, session.pendingPromoCodeId);
+  if (check.ok) return check;
+  await clearPendingPromo(session.telegramId);
+  return null;
+}
+
+export function isFree(promo: PromoCode): boolean {
+  return promo.type === "FREE";
 }
 
 // Что пишем в source события promo_entered: код и чем кончилась

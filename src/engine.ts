@@ -26,6 +26,16 @@ import {
   takeFeedbackComment,
 } from "./feedback";
 import {
+  MAX_PROMO_ATTEMPTS_PER_HOUR,
+  applyPromo,
+  checkPromo,
+  clearPendingPromo,
+  failedPromoAttemptsLastHour,
+  isFree,
+  pendingPromo,
+  promoEventSource,
+} from "./promo";
+import {
   consultPriceText,
   hideConsultHowItWorks,
   remindAboutConsentOnce,
@@ -87,6 +97,10 @@ import {
   consultHowKeyboard,
   offerConsultCardKeyboard,
   offerPdfCardKeyboard,
+  promoAppliedKeyboard,
+  promoAskKeyboard,
+  promoFallbackKeyboard,
+  promoRetryKeyboard,
   paymentKeyboard,
   singleChoiceKeyboard,
   summaryKeyboard,
@@ -342,6 +356,8 @@ export async function handleIncoming(ctx: Context) {
       return handleAwaitingRecommendation(ctx, session, messageText);
     case "FAKE_DOOR_OFFER":
       return handleOffer(ctx, session, callbackData);
+    case "PROMO_INPUT":
+      return handlePromoInput(ctx, session, callbackData, messageText);
     case "CONSULT_REQUEST":
       return handleConsultRequestStage(ctx, session, callbackData, messageText);
     case "CONSULT_CONSENT":
@@ -439,6 +455,8 @@ export async function resendCurrentStep(ctx: Context, session: Session) {
       return replyStatic(ctx, texts.csatPrompt, { reply_markup: csatKeyboard() });
     case "CSAT_FEEDBACK":
       return replyStatic(ctx, texts.csatFeedbackPrompt);
+    case "PROMO_INPUT":
+      return replyStatic(ctx, texts.promoAsk, { reply_markup: promoAskKeyboard() });
     case "CONSULT_REQUEST":
       return replyStatic(ctx, texts.consultRequestAsk, {
         reply_markup: consultRequestKeyboard(),
@@ -2450,14 +2468,16 @@ async function replaceWithCard(
 }
 
 async function handleOffer(ctx: Context, session: Session, callbackData?: string) {
+  if (session.stage === "PROMO_INPUT" && callbackData && callbackData !== "offer_promo") {
+    await leavePromoInput(ctx, session);
+  }
+
   if (callbackData === "offer_pdf_details") {
     await logOfferEvent(session.telegramId, "offer_pdf_details");
-    return replaceWithCard(
-      ctx,
-      texts.offerPdfCard(pdfPrice(), escapeHtml(env.OFFER_URL)),
-      offerPdfCardKeyboard(pdfPrice())
-    );
+    return sendPdfCard(ctx, session);
   }
+
+  if (callbackData === "offer_promo") return startPromoInput(ctx, session);
 
   if (callbackData === "offer_consult_details") {
     await logOfferEvent(session.telegramId, "offer_consult_details");
@@ -2551,6 +2571,127 @@ async function handleDecline(ctx: Context, session: Session) {
 
 // Повторное «Купить» не создаёт второй заказ: отвечаем по статусу
 // существующего.
+// Карточка плана. С применённым промокодом — зачёркнутая цена, своя
+// подпись кнопки и без кнопки ввода кода. Если код за это время
+// перестал действовать, pendingPromo его забывает, и карточка
+// показывается с обычной ценой: отдельного сообщения об этом нет.
+async function sendPdfCard(ctx: Context, session: Session) {
+  const promo = await pendingPromo(session);
+  const price = promo ? formatPrice(promo.priceRub) : pdfPrice();
+  const card = promo
+    ? texts.offerPdfCard(price, escapeHtml(env.OFFER_URL), {
+        code: promo.promo.code,
+        basePrice: formatPrice(promo.basePriceRub),
+        free: isFree(promo.promo),
+      })
+    : texts.offerPdfCard(price, escapeHtml(env.OFFER_URL));
+
+  return replaceWithCard(
+    ctx,
+    card,
+    offerPdfCardKeyboard(price, promo ? { free: isFree(promo.promo) } : undefined, true)
+  );
+}
+
+// ── Ввод промокода ──────────────────────────────────────────────────
+//
+// Кнопка промокода живёт в карточке плана и в сообщении об оплате, а
+// оба сообщения остаются в чате. Нажать их могут и посреди анкеты,
+// поэтому запоминаем, куда вернуть человека: иначе следующий ответ
+// анкеты был бы прочитан как промокод.
+
+async function startPromoInput(ctx: Context, session: Session) {
+  if (session.stage !== "PROMO_INPUT") {
+    await prisma.session.update({
+      where: { telegramId: session.telegramId },
+      data: { stage: "PROMO_INPUT", resumeStage: session.stage },
+    });
+  }
+  return replyStatic(ctx, texts.promoAsk, { reply_markup: promoAskKeyboard() });
+}
+
+// Возвращает человека туда, где он был до ввода кода.
+async function leavePromoInput(ctx: Context, session: Session) {
+  await prisma.session.update({
+    where: { telegramId: session.telegramId },
+    data: { stage: session.resumeStage ?? "FAKE_DOOR_OFFER", resumeStage: null },
+  });
+}
+
+// «Отмена»: убираем просьбу и возвращаем стадию. Сообщение удаляем, а
+// не правим: карточка с кнопками осталась выше в чате, и возвращать
+// человека к ней второй копией незачем.
+async function cancelPromoInput(ctx: Context, session: Session) {
+  await leavePromoInput(ctx, session);
+  try {
+    await ctx.deleteMessage();
+  } catch (error) {
+    console.warn("Не удалось убрать просьбу о промокоде:", error);
+  }
+}
+
+async function handlePromoInput(
+  ctx: Context,
+  session: Session,
+  callbackData?: string,
+  messageText?: string
+) {
+  if (callbackData === "promo_cancel") return cancelPromoInput(ctx, session);
+  // Кнопки карточек и команды разбираются выше, до стадий. Всё
+  // остальное нажатие здесь ничего не значит.
+  if (callbackData) return;
+  if (!messageText) return replyStatic(ctx, texts.promoAsk, { reply_markup: promoAskKeyboard() });
+
+  // Шестая неудачная попытка за час: код не проверяем вообще, иначе
+  // перебором можно было бы искать живые коды.
+  if ((await failedPromoAttemptsLastHour(session.telegramId)) >= MAX_PROMO_ATTEMPTS_PER_HOUR) {
+    await leavePromoInput(ctx, session);
+    return replyStatic(ctx, texts.promoTooManyAttempts, {
+      reply_markup: promoFallbackKeyboard(pdfPrice()),
+    });
+  }
+
+  const check = await checkPromo(session.telegramId, messageText);
+  const result = check.ok ? "ok" : check.reason;
+  const code = check.ok ? check.promo.code : check.code;
+  // В событие пишем только настоящий код: в тексте родителя может
+  // оказаться что угодно, вплоть до ответа из анкеты.
+  await logEvent(session.telegramId, "promo_entered", {
+    source: promoEventSource(code ?? "?", result),
+  });
+
+  if (check.ok) {
+    await applyPromo(session.telegramId, check.promo);
+    await leavePromoInput(ctx, session);
+    const price = formatPrice(check.priceRub);
+    const free = isFree(check.promo);
+    return replyStatic(
+      ctx,
+      free
+        ? texts.promoAppliedFree
+        : texts.promoAppliedPercent(price, formatPrice(check.basePriceRub)),
+      { reply_markup: promoAppliedKeyboard(price, free) }
+    );
+  }
+
+  // Ошибка в написании — остаёмся на вводе: человек пробует ещё раз.
+  if (check.reason === "not_found") {
+    return replyStatic(ctx, texts.promoNotFound, { reply_markup: promoRetryKeyboard() });
+  }
+
+  // Код существует, но этому человеку уже не достанется. Сохранённый
+  // код забываем: иначе карточка показывала бы цену по мёртвому коду.
+  await clearPendingPromo(session.telegramId);
+  await leavePromoInput(ctx, session);
+  const text =
+    check.reason === "expired"
+      ? texts.promoExpired
+      : check.reason === "limit"
+        ? texts.promoLimitReached
+        : texts.promoAlreadyUsed;
+  return replyStatic(ctx, text, { reply_markup: promoFallbackKeyboard(pdfPrice()) });
+}
+
 async function handleBuy(ctx: Context, session: Session) {
   // Заказы смотрим только в пределах текущего прохождения анкеты.
   //
@@ -2640,7 +2781,10 @@ async function handleBuy(ctx: Context, session: Session) {
 // Сообщение со ссылкой на оплату. Цену берём из заказа, а не из
 // переменной: по ссылке платят ту сумму, на которую заказ заведён, и
 // если цена в переменной изменится, старая ссылка останется рабочей.
-async function sendPaymentLink(ctx: Context, order: { id: number; priceRub: number; telegramId: bigint }) {
+async function sendPaymentLink(
+  ctx: Context,
+  order: { id: number; priceRub: number; telegramId: bigint; promoCodeId?: number | null }
+) {
   let link;
   try {
     link = buildPaymentLink(order.id, order.priceRub);
@@ -2659,7 +2803,9 @@ async function sendPaymentLink(ctx: Context, order: { id: number; priceRub: numb
 
   await logOfferEvent(order.telegramId, "pay_link_shown");
   return replyStatic(ctx, texts.orderPayment(escapeHtml(env.OFFER_URL)), {
-    reply_markup: paymentKeyboard(formatPrice(order.priceRub), link.url),
+    // Код у заказа уже есть — предлагать ввести ещё один незачем: один
+    // заказ, один промокод.
+    reply_markup: paymentKeyboard(formatPrice(order.priceRub), link.url, !order.promoCodeId),
     link_preview_options: { is_disabled: true },
   });
 }
