@@ -38,6 +38,10 @@ enum Stage {
   CSAT_RATING // ждём оценку 1-5
   CSAT_FEEDBACK // ждём открытый отзыв
   CSAT_DONE // всё завершено
+  // Ждём промокод одним сообщением. Куда вернуть человека по «Отмене»,
+  // помнит resumeStage: кнопку промокода могут нажать из сообщения,
+  // которое висит в чате с прошлого раза, посреди анкеты.
+  PROMO_INPUT
   DECLINED // пользователь отказался проходить анкету
   OUT_OF_RANGE // возраст ребёнка вне диапазона 4-12 месяцев
   RED_FLAG_ENDED // анкета остановлена по красному флагу (вопрос 18)
@@ -86,6 +90,9 @@ model Session {
   username              String?
   // Параметр deep-link из /start: откуда человек пришёл.
   source                String?
+  // Промокод, который человек ввёл, но заказа по нему ещё нет. Один
+  // заказ — один код: новый введённый код заменяет сохранённый.
+  pendingPromoCodeId    Int?
   // Ручные пометки админа. На поведение бота не влияют.
   tags                  String[]      @default([])
   adminNote             String?
@@ -201,6 +208,8 @@ enum Product {
 enum PaymentProvider {
   ROBOKASSA
   MANUAL
+  // Заказ по промокоду FREE: денег не было, но заказ оплачен.
+  PROMO
 }
 
 // Между «Купить» и генерацией с 09.12.2026 стоит оплата через Робокассу:
@@ -218,6 +227,57 @@ enum OrderStatus {
 }
 
 // Заказ платного разбора. Создаётся по кнопке «Купить».
+enum PromoType {
+  FREE // план бесплатно
+  PERCENT // скидка в процентах
+}
+
+// Промокоды действуют только на план в PDF. Код хранится в верхнем
+// регистре, ввод сравнивается без учёта регистра и пробелов по краям.
+model PromoCode {
+  id         Int       @id @default(autoincrement())
+  code       String    @unique
+  type       PromoType
+  // Только у PERCENT, 1–99.
+  percent    Int?
+  // Общий лимит использований. NULL — без лимита.
+  maxUses    Int?
+  // Момент окончания по Москве, в базе в UTC. NULL — бессрочно.
+  validUntil DateTime?
+  active     Boolean   @default(true)
+  // Для чего код. Видно только в админке.
+  note       String?
+  createdAt  DateTime  @default(now())
+
+  redemptions PromoRedemption[]
+  orders      Order[]
+
+  @@index([code])
+}
+
+// Использование кода одним человеком. Строка появляется, когда код
+// принят (appliedAt), и получает usedAt, когда по нему создан заказ:
+// для FREE сразу, для PERCENT после оплаты. Неоплаченный заказ со
+// скидкой место в лимите не занимает.
+//
+// Один человек может использовать один код один раз — отсюда
+// уникальность пары. Повторный ввод того же кода до заказа обновляет
+// ту же строку, а не создаёт вторую.
+model PromoRedemption {
+  id          Int       @id @default(autoincrement())
+  promoCodeId Int
+  telegramId  BigInt
+  orderId     Int?      @unique
+  appliedAt   DateTime  @default(now())
+  usedAt      DateTime?
+
+  promoCode PromoCode @relation(fields: [promoCodeId], references: [id], onDelete: Cascade)
+
+  @@unique([promoCodeId, telegramId])
+  @@index([telegramId])
+  @@index([promoCodeId, usedAt])
+}
+
 model Order {
   id         Int         @id @default(autoincrement())
   telegramId BigInt
@@ -227,6 +287,11 @@ model Order {
   attempt    Int         @default(1)
   product    Product     @default(PDF)
   priceRub   Int // цена, показанная этому пользователю на кнопке
+  // Цена без скидки. У заказов до появления промокодов NULL; у новых
+  // равна PDF_PRICE_RUB на момент заказа, даже когда скидки нет, —
+  // иначе по заказу не видно, с чего считали.
+  basePriceRub Int?
+  promoCodeId  Int?
   status     OrderStatus @default(GENERATING)
   createdAt  DateTime    @default(now())
   sentAt     DateTime?
@@ -252,7 +317,8 @@ model Order {
   // сбой генерации, это разные вещи: план может собраться и не дойти.
   deliveryError     String?
 
-  session  Session      @relation(fields: [telegramId], references: [telegramId], onDelete: Cascade)
+  session   Session    @relation(fields: [telegramId], references: [telegramId], onDelete: Cascade)
+  promoCode PromoCode? @relation(fields: [promoCodeId], references: [id])
   draft    PdfDraft?
   feedback PdfFeedback?
   rating   PdfRating?
@@ -717,6 +783,9 @@ enum OfferEventType {
   consult_contact_shared
   consult_self_contact
   consult_wrong_contact
+  promo_entered
+  promo_order_created
+  promo_order_paid
   consult_how_shown
   upsell_how_back
   consult_signup_duplicate

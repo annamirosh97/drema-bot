@@ -373,19 +373,61 @@ export function offerChoiceKeyboard(): InlineKeyboard {
 
 // Карточка плана. Подменяет текст сообщения «Выбор», поэтому «← Назад»
 // возвращает его на место.
-export function offerPdfCardKeyboard(price: string): InlineKeyboard {
-  return new InlineKeyboard()
-    .text(`Купить за ${price} ₽`, "offer_buy")
-    .row()
+// Карточка плана. С применённым промокодом кнопка покупки называется
+// по цене со скидкой (а по FREE — «Получить план»), и кнопки ввода кода
+// уже нет: код один на заказ, а заменить его можно, введя новый.
+// Кнопку ввода кода показывает вызывающий: пока ввод не подключён, её
+// быть не должно — кнопка, которая ничего не делает, хуже её
+// отсутствия.
+export function offerPdfCardKeyboard(
+  price: string,
+  promo?: { free: boolean },
+  canEnterPromo = false
+): InlineKeyboard {
+  const keyboard = new InlineKeyboard().text(buyLabel(price, promo?.free), "offer_buy").row();
+  if (!promo && canEnterPromo) keyboard.text(PROMO_BUTTON, "offer_promo").row();
+  return keyboard
     .text("Посмотреть пример плана", "offer_example")
     .row()
     .text("← Назад", "offer_back");
 }
 
+export const PROMO_BUTTON = "🎁 У меня есть промокод";
+
+// Подпись кнопки заказа. По бесплатному коду платить нечего, поэтому и
+// «Купить» в ней нет.
+export function buyLabel(price: string, free?: boolean): string {
+  return free ? "Получить план" : `Купить за ${price} ₽`;
+}
+
+// ── Промокод ────────────────────────────────────────────────────────
+
+// Ждём код одним сообщением. «Отмена» возвращает туда, откуда пришли.
+export function promoAskKeyboard(): InlineKeyboard {
+  return new InlineKeyboard().text("Отмена", "promo_cancel");
+}
+
+// Код не подошёл по написанию — можно попробовать снова.
+export function promoRetryKeyboard(): InlineKeyboard {
+  return promoAskKeyboard();
+}
+
+// Код кончился или истёк: пробовать нечего, остаётся обычная цена.
+export function promoFallbackKeyboard(price: string): InlineKeyboard {
+  return new InlineKeyboard().text(buyLabel(price), "offer_buy");
+}
+
+// Код принят: сразу к заказу по новой цене.
+export function promoAppliedKeyboard(price: string, free: boolean): InlineKeyboard {
+  return new InlineKeyboard().text(buyLabel(price, free), "offer_buy");
+}
+
 // Кнопка-ссылка на страницу оплаты. Не callback: нажатие должно
 // открывать Робокассу, а не возвращаться в бот.
-export function paymentKeyboard(price: string, url: string): InlineKeyboard {
-  return new InlineKeyboard().url(`Оплатить ${price} ₽`, url);
+export function paymentKeyboard(price: string, url: string, withPromo = false): InlineKeyboard {
+  const keyboard = new InlineKeyboard().url(`Оплатить ${price} ₽`, url);
+  if (withPromo) keyboard.row().text(PROMO_BUTTON, "offer_promo");
+  return keyboard;
 }
 
 // Карточка консультации. Имени специалиста на кнопке нет намеренно:
