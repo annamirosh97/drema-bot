@@ -96,6 +96,7 @@ import {
   offerChoiceKeyboard,
   consultHowKeyboard,
   offerConsultCardKeyboard,
+  buyLabel,
   offerPdfCardKeyboard,
   promoAppliedKeyboard,
   promoAskKeyboard,
@@ -2719,27 +2720,56 @@ async function handleBuy(ctx: Context, session: Session) {
     );
   }
 
+  // Применённый промокод решает цену и путь: по FREE денег не берём
+  // вовсе, по PERCENT идём той же дорогой через Робокассу, но на
+  // меньшую сумму.
+  const promo = await pendingPromo(session);
+  const price = promo ? promo.priceRub : env.PDF_PRICE_RUB;
+
   // Заказ, который ждёт оплаты, переиспользуем: второй заказ на то же
   // самое запутал бы и родителя, и статистику, а у Робокассы номер
   // заказа одноразовый — по второму номеру оплата первого не зачтётся.
   //
   // Переиспользуем тоже в пределах прохождения: по ссылке из прошлого
   // прохождения собрался бы план по переписанным ответам.
-  if (paymentsEnabled()) {
-    const pending = await prisma.order.findFirst({
-      where: { telegramId: session.telegramId, attempt, status: "PENDING_PAYMENT" },
-      orderBy: { createdAt: "desc" },
-    });
-    if (pending) {
-      await logOfferEvent(session.telegramId, "buy_repeat_click");
-      return sendPaymentLink(ctx, pending);
+  const pending = await prisma.order.findFirst({
+    where: { telegramId: session.telegramId, attempt, status: "PENDING_PAYMENT" },
+    orderBy: { createdAt: "desc" },
+  });
+
+  // Заказы по бесплатному коду сюда не попадают: платить по ним нечего,
+  // и ссылка на ноль рублей Робокассе не нужна. Такой заказ, если он
+  // остался незаконченным, доводит до конца сам путь FREE.
+  if (pending && pending.priceRub > 0) {
+    // Цена не стала ниже — остаётся прежняя ссылка. Сюда же попадает
+    // случай «был заказ со скидкой, а код перестал действовать»: по уже
+    // выданной ссылке человек платит ту сумму, которую ему назвали.
+    if (pending.priceRub <= price) {
+      if (paymentsEnabled()) {
+        await logOfferEvent(session.telegramId, "buy_repeat_click");
+        return sendPaymentLink(ctx, pending);
+      }
+    } else {
+      // Цена стала ниже: у Робокассы и номер заказа, и сумма зашиты в
+      // подпись, подешевить выданную ссылку нельзя — нужен новый заказ.
+      await prisma.order.update({
+        where: { id: pending.id },
+        data: { status: "CANCELED", canceledAt: new Date() },
+      });
+      await logOfferEvent(session.telegramId, "order_canceled_unpaid", { source: "promo" });
     }
   }
 
+  if (promo && isFree(promo.promo)) return buyFreeWithPromo(ctx, session, promo, attempt);
+
   const order = await createPdfOrder(
     session.telegramId,
-    paymentsEnabled() ? "PENDING_PAYMENT" : "GENERATING"
+    paymentsEnabled() ? "PENDING_PAYMENT" : "GENERATING",
+    promo ? { promoCodeId: promo.promo.id, priceRub: promo.priceRub } : undefined
   );
+  if (promo) {
+    await logOfferEvent(session.telegramId, "promo_order_created", { source: promo.promo.code });
+  }
 
   // Нажатие на кнопку с ценой — это и есть принятие оферты: её условия
   // написаны прямо в карточке, над кнопкой. Записываем сразу после
@@ -2755,8 +2785,8 @@ async function handleBuy(ctx: Context, session: Session) {
     action: "GRANTED",
     source: "PURCHASE_PDF",
     documents: ["OFFER"],
-    messageText: texts.offerPdfCard(pdfPrice(), env.OFFER_URL),
-    buttonText: `Купить за ${pdfPrice()} ₽`,
+    messageText: promoCardText(promo),
+    buttonText: buyLabel(formatPrice(price), promo ? isFree(promo.promo) : false),
     telegramMessageId: ctx.callbackQuery?.message?.message_id,
     relatedOrderId: order.id,
   });
@@ -2775,6 +2805,101 @@ async function handleBuy(ctx: Context, session: Session) {
 
   // Результата не ждём — обращения к модели идут десятки секунд, а бот
   // обрабатывает сообщения по одному.
+  void runPdfGeneration(ctx.api, order.id);
+}
+
+// Текст карточки плана в том виде, в каком его видел человек: он уходит
+// в журнал согласий как принятая оферта.
+function promoCardText(promo: Awaited<ReturnType<typeof pendingPromo>>): string {
+  if (!promo) return texts.offerPdfCard(pdfPrice(), env.OFFER_URL);
+  return texts.offerPdfCard(formatPrice(promo.priceRub), env.OFFER_URL, {
+    code: promo.promo.code,
+    basePrice: formatPrice(promo.basePriceRub),
+    free: isFree(promo.promo),
+  });
+}
+
+// Заказ по бесплатному промокоду. Робокассу не зовём вовсе: заказ
+// сразу оплачен на ноль рублей, провайдер — PROMO.
+//
+// Заказ создаётся ждущим оплаты и становится оплаченным только после
+// записи оферты: согласия, которого нет в журнале, для проверяющей
+// стороны не существует, а отдавать план по непринятой оферте нельзя.
+// Не записалось — заказ останется ждать и через неделю отменится сам,
+// ровно как в платном пути.
+async function buyFreeWithPromo(
+  ctx: Context,
+  session: Session,
+  promo: NonNullable<Awaited<ReturnType<typeof pendingPromo>>>,
+  attempt: number
+) {
+  // Незаконченный бесплатный заказ этого прохождения доводим до конца,
+  // а не плодим второй: человек мог нажать кнопку дважды или наткнуться
+  // на сбой записи согласия.
+  const existing = await prisma.order.findFirst({
+    where: { telegramId: session.telegramId, attempt, status: "PENDING_PAYMENT", priceRub: 0 },
+    orderBy: { createdAt: "desc" },
+  });
+
+  const order =
+    existing ??
+    (await prisma.order.create({
+      data: {
+        telegramId: session.telegramId,
+        attempt,
+        product: "PDF",
+        priceRub: 0,
+        basePriceRub: promo.basePriceRub,
+        promoCodeId: promo.promo.id,
+        status: "PENDING_PAYMENT",
+      },
+    }));
+  if (!existing) {
+    await logOfferEvent(session.telegramId, "promo_order_created", { source: promo.promo.code });
+  }
+
+  const accepted = await saveConsent(ctx, {
+    telegramId: session.telegramId,
+    type: "OFFER_ACCEPTANCE",
+    action: "GRANTED",
+    source: "PURCHASE_PDF",
+    documents: ["OFFER"],
+    messageText: promoCardText(promo),
+    buttonText: buyLabel(formatPrice(0), true),
+    telegramMessageId: ctx.callbackQuery?.message?.message_id,
+    relatedOrderId: order.id,
+  });
+  if (!accepted) return;
+
+  // Забираем заказ одним обновлением: два нажатия подряд не должны
+  // запустить две генерации и два списания использования кода.
+  const claimed = await prisma.order.updateMany({
+    where: { id: order.id, status: "PENDING_PAYMENT" },
+    data: {
+      status: "PAID",
+      paidAt: new Date(),
+      paidAmount: 0,
+      paymentProvider: "PROMO",
+    },
+  });
+  if (claimed.count === 0) return;
+
+  await markPromoUsed(session.telegramId, promo.promo.id, order.id);
+
+  await replyStatic(ctx, texts.orderAcceptedFree(escapeHtml(env.OFFER_URL)), {
+    link_preview_options: { is_disabled: true },
+  });
+
+  const link = orderUrl(order.id);
+  await ctx.api
+    .sendMessage(
+      Number(env.ADMIN_TELEGRAM_ID),
+      `🎁 Заказ PDF #${order.id} по промокоду ${promo.promo.code} · бесплатно` +
+        (link ? `\n\n${link}` : "")
+    )
+    .catch((error) => console.error("Не удалось сообщить админу о заказе по промокоду:", error));
+
+  // Та же функция, что после оплаты: путь к плану один.
   void runPdfGeneration(ctx.api, order.id);
 }
 
@@ -2815,7 +2940,8 @@ async function sendPaymentLink(
 // руками — сразу уходит в генерацию.
 export async function createPdfOrder(
   telegramId: bigint,
-  status: "PENDING_PAYMENT" | "GENERATING" = "GENERATING"
+  status: "PENDING_PAYMENT" | "GENERATING" = "GENERATING",
+  promo?: { promoCodeId: number; priceRub: number }
 ) {
   if (status === "GENERATING") await logOfferEvent(telegramId, "order_generation_started");
   return prisma.order.create({
@@ -2823,10 +2949,36 @@ export async function createPdfOrder(
       telegramId,
       attempt: await currentAttempt(telegramId),
       product: "PDF",
-      priceRub: env.PDF_PRICE_RUB,
+      // Цена без скидки пишется всегда, даже когда скидки нет: иначе по
+      // заказу не видно, с чего считали.
+      basePriceRub: env.PDF_PRICE_RUB,
+      priceRub: promo?.priceRub ?? env.PDF_PRICE_RUB,
+      promoCodeId: promo?.promoCodeId ?? null,
       status,
     },
   });
+}
+
+// Использование кода засчитано: у FREE — при создании заказа, у PERCENT
+// — после оплаты. Сохранённый у человека код больше не нужен: заказ по
+// нему уже есть.
+export async function markPromoUsed(
+  telegramId: bigint,
+  promoCodeId: number,
+  orderId: number
+): Promise<void> {
+  try {
+    await prisma.promoRedemption.upsert({
+      where: { promoCodeId_telegramId: { promoCodeId, telegramId } },
+      create: { promoCodeId, telegramId, orderId, usedAt: new Date() },
+      update: { orderId, usedAt: new Date() },
+    });
+    await clearPendingPromo(telegramId);
+  } catch (error) {
+    // Заказ уже создан и оплачен: ронять путь из-за учёта нельзя, но и
+    // потерять это молча — значит отдать код лишний раз.
+    console.error(`Не удалось засчитать промокод #${promoCodeId} по заказу #${orderId}:`, error);
+  }
 }
 
 type OfferEventName =
@@ -2898,6 +3050,8 @@ type OfferEventName =
   | "consult_contact_shared"
   | "consult_self_contact"
   | "consult_wrong_contact"
+  | "promo_order_created"
+  | "promo_order_paid"
   | "consult_how_shown"
   | "consult_signup_duplicate"
   | "consult_sent_to_specialist"
@@ -2911,7 +3065,7 @@ type OfferEventName =
 async function logOfferEvent(
   telegramId: bigint,
   type: OfferEventName,
-  opts: { questionNumber?: number; attempt?: number } = {}
+  opts: { questionNumber?: number; attempt?: number; source?: string } = {}
 ) {
   await logEvent(telegramId, type, opts);
 }

@@ -170,6 +170,16 @@ export async function sendDueUpsells(api: Api) {
   }
 }
 
+// Стоимость плана идёт в зачёт консультации только если за план
+// заплатили: по промокоду зачитывать нечего, и обещать это нельзя.
+async function planCreditsConsult(offer: { orderId: number }): Promise<boolean> {
+  const order = await prisma.order.findUnique({
+    where: { id: offer.orderId },
+    select: { promoCodeId: true, priceRub: true },
+  });
+  return !order?.promoCodeId && (order?.priceRub ?? 0) > 0;
+}
+
 // Отправляет предложение и запоминает его. Запись создаётся до отправки:
 // если Telegram не примет сообщение, второй попытки не будет, и это
 // лучше, чем долбить родителя при каждом тике планировщика.
@@ -189,10 +199,11 @@ async function sendUpsell(api: Api, orderId: number, telegramId: bigint) {
     },
   });
 
+  const credits = await planCreditsConsult(offer);
   const message = await sendStatic(
     api,
     session.chatId,
-    texts.upsellOffer(price(), fullPrice(offer), formatOfferDate(offer.expiresAt)),
+    texts.upsellOffer(price(), fullPrice(offer), formatOfferDate(offer.expiresAt), credits),
     { reply_markup: upsellOfferKeyboard(price()) }
   );
 
@@ -253,7 +264,7 @@ export async function handleUpsell(ctx: Context, session: Session, callbackData:
     await logEvent(session.telegramId, "consult_card_opened");
     return replaceWithCard(
       ctx,
-      texts.upsellConsultCard(price(), fullPrice(offer), date),
+      texts.upsellConsultCard(price(), fullPrice(offer), date, await planCreditsConsult(offer)),
       upsellCardKeyboard(price()),
       env.SOFIA_CARD_URL
     );
@@ -263,7 +274,7 @@ export async function handleUpsell(ctx: Context, session: Session, callbackData:
     await logUpsellEvent(session.telegramId, "upsell_back");
     return replaceWithCard(
       ctx,
-      texts.upsellOffer(price(), fullPrice(offer), date),
+      texts.upsellOffer(price(), fullPrice(offer), date, await planCreditsConsult(offer)),
       upsellOfferKeyboard(price())
     );
   }

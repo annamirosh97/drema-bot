@@ -18,6 +18,7 @@ import {
   approveAndSendPdf,
   buildPrepText,
   generateDraftForAdmin,
+  markPromoUsed,
   runPdfGeneration,
   sendApprovedRecommendation,
 } from "../engine";
@@ -1842,7 +1843,7 @@ async function notifyAdmin(api: Api, text: string): Promise<void> {
 // сообщения нельзя.
 async function afterPayment(
   api: Api,
-  order: { id: number; telegramId: bigint },
+  order: { id: number; telegramId: bigint; promoCodeId?: number | null },
   paid: number,
   wasCanceled: boolean
 ): Promise<void> {
@@ -1852,6 +1853,21 @@ async function afterPayment(
     await logEvent(order.telegramId, "payment_succeeded", { source: test ? "test" : "live" });
   } catch (error) {
     console.error("Не удалось записать событие оплаты:", error);
+  }
+
+  // Использование промокода засчитываем здесь: до оплаты заказ со
+  // скидкой место в лимите не занимал. Если лимит кончился, пока
+  // человек платил, оплату всё равно принимаем — деньги пришли.
+  let promoCode: string | null = null;
+  if (order.promoCodeId) {
+    const promo = await prisma.promoCode.findUnique({ where: { id: order.promoCodeId } });
+    promoCode = promo?.code ?? null;
+    await markPromoUsed(order.telegramId, order.promoCodeId, order.id);
+    try {
+      await logEvent(order.telegramId, "promo_order_paid", { source: promoCode ?? undefined });
+    } catch (error) {
+      console.error("Не удалось записать событие оплаты по промокоду:", error);
+    }
   }
 
   const session = await prisma.session.findUnique({ where: { telegramId: order.telegramId } });
@@ -1864,7 +1880,9 @@ async function afterPayment(
   const link = orderUrl(order.id);
   await notifyAdmin(
     api,
-    `💳 Оплачен заказ PDF #${order.id} · ${Math.round(paid)} ₽${test ? " · ТЕСТ" : ""}` +
+    `💳 Оплачен заказ PDF #${order.id} · ${Math.round(paid)} ₽` +
+      (promoCode ? ` · промокод ${promoCode}` : "") +
+      (test ? " · ТЕСТ" : "") +
       (wasCanceled ? "\n\nОплачен после отмены." : "") +
       (link ? `\n\n${link}` : "")
   );
