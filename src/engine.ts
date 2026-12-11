@@ -36,7 +36,6 @@ import {
   takeConsultRequestText,
   takeConsultCancel,
   takeConsultContact,
-  takeConsultSelfWrite,
 } from "./consult";
 import { handleUpsell } from "./upsell";
 import {
@@ -67,7 +66,6 @@ import { InputFile } from "grammy";
 import { getConsent, recordConsent } from "./consents";
 import {
   CONSULT_CANCEL_BUTTON,
-  CONSULT_SELF_WRITE_BUTTON,
   HEALTH_OK,
   MARKETING_NO,
   MARKETING_YES,
@@ -277,10 +275,6 @@ export async function handleIncoming(ctx: Context) {
     // визитку, отвечать на это нечего.
     await takeConsultContact(ctx, session, contact);
     return;
-  }
-
-  if (messageText === CONSULT_SELF_WRITE_BUTTON) {
-    if (await takeConsultSelfWrite(ctx, session)) return;
   }
 
   if (messageText === CONSULT_CANCEL_BUTTON) {

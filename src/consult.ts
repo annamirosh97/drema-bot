@@ -23,7 +23,6 @@ import { ConsentInput, recordConsent } from "./consents";
 import { buildPrepText } from "./prep";
 import { currentAttempt } from "./attempt";
 import {
-  CONSULT_SELF_WRITE_BUTTON,
   consultConsentKeyboard,
   consultRequestKeyboard,
 } from "./keyboards";
@@ -100,6 +99,8 @@ function specialistChatId(): number | null {
 
 function firstContactLabel(request: ConsultRequest): string {
   if (request.firstContact === "SPECIALIST") return "София";
+  // PARENT — только у заявок до 11.12.2026, когда на экране согласия
+  // была кнопка «Напишу команде сам(а)». Новые такими не бывают.
   if (request.firstContact === "PARENT") return "родитель";
   return "родитель ещё не выбрал";
 }
@@ -313,36 +314,6 @@ export async function takeConsultContact(
   if (!saved) return true;
 
   await logEvent(session.telegramId, "consult_contact_shared");
-  await askWhatToDiscuss(ctx, session.telegramId);
-  return true;
-}
-
-// Нажали «Напишу команде сам(а)». Возвращает false, если такой заявки
-// нет: значит, это просто совпавший с подписью кнопки текст.
-export async function takeConsultSelfWrite(ctx: Context, session: Session): Promise<boolean> {
-  const request = await awaitingContact(session.telegramId);
-  if (!request) return false;
-
-  await prisma.consultRequest.update({
-    where: { id: request.id },
-    data: {
-      firstContact: "PARENT",
-      parentUsername: ctx.from?.username ?? request.parentUsername,
-      // Отметка согласия нужна и здесь: от неё отсчитывается ожидание
-      // ответа на второй шаг.
-      contactConsentAt: new Date(),
-    },
-  });
-
-  const saved = await recordSpecialistTransfer(
-    ctx,
-    session.telegramId,
-    request.id,
-    CONSULT_SELF_WRITE_BUTTON
-  );
-  if (!saved) return true;
-
-  await logEvent(session.telegramId, "consult_self_contact");
   await askWhatToDiscuss(ctx, session.telegramId);
   return true;
 }
