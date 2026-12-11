@@ -27,7 +27,9 @@ import {
 } from "./feedback";
 import {
   consultPriceText,
+  hideConsultHowItWorks,
   remindAboutConsentOnce,
+  showConsultHowItWorks,
   remindConsultRequestText,
   skipConsultRequest,
   startConsultRequest,
@@ -84,6 +86,7 @@ import {
   multiChoiceKeyboard,
   consultRequestKeyboard,
   offerChoiceKeyboard,
+  consultHowKeyboard,
   offerConsultCardKeyboard,
   offerPdfCardKeyboard,
   paymentKeyboard,
@@ -2497,11 +2500,18 @@ async function handleOffer(ctx: Context, session: Session, callbackData?: string
   // offer_consult_signup — кнопка «Записаться» из сообщений, которые
   // ушли до 29.10.2026. Ведёт туда же, куда новая «Оставить заявку»:
   // ломать её незачем, а путь теперь один.
-  if (callbackData === "offer_consult_request" || callbackData === "offer_consult_signup") {
+  if (callbackData === "offer_consult_how" || callbackData === "offer_consult_signup") {
+    return showConsultHowItWorks(ctx, session, consultHowKeyboard());
+  }
+
+  if (callbackData === "offer_consult_how_back") {
+    return hideConsultHowItWorks(ctx);
+  }
+
+  // «Отлично, мне подходит» на экране порядка работы.
+  if (callbackData === "offer_consult_request") {
     await logOfferEvent(session.telegramId, "consult_signup");
-    return startConsultRequest(ctx, session, {
-      cardText: texts.offerConsultCard(consultPriceText()),
-    });
+    return startConsultRequest(ctx, session);
   }
 
   if (callbackData === "offer_decline") return handleDecline(ctx, session);
@@ -2748,6 +2758,7 @@ type OfferEventName =
   | "consult_contact_shared"
   | "consult_self_contact"
   | "consult_wrong_contact"
+  | "consult_how_shown"
   | "consult_signup_duplicate"
   | "consult_sent_to_specialist"
   | "csat_rated"

@@ -64,7 +64,7 @@ async function recordSpecialistTransfer(
     action: "GRANTED",
     source: "CONSULT_SIGNUP",
     documents: ["PD_CONSENT"],
-    messageText: consultContactText(),
+    messageText: consultConsentJournalText(),
     buttonText,
     telegramMessageId: ctx.callbackQuery?.message?.message_id,
     relatedConsultRequestId: requestId,
@@ -75,7 +75,15 @@ async function recordSpecialistTransfer(
 // команды — оба приходят из переменных окружения и в HTML должны быть
 // обезврежены.
 export function consultContactText(): string {
-  return texts.consultContactAsk(escapeHtml(env.PD_CONSENT_URL), escapeHtml(env.TEAM_USERNAME));
+  return texts.consultContactAsk(escapeHtml(env.TEAM_USERNAME));
+}
+
+// Два сообщения подряд: порядок работы и просьба о контакте. Родитель
+// видит их одно за другим, и в журнал согласий уходят оба.
+export function consultConsentJournalText(): string {
+  return `${texts.consultHowItWorks}
+
+${consultContactText()}`;
 }
 
 function adminChatId(): number {
@@ -127,9 +135,6 @@ export interface ConsultOrigin {
   priceRub?: number;
   source?: ConsultSource;
   orderId?: number;
-  // Текст карточки, в которой человек нажал «Записаться». Уходит в
-  // журнал как то, что он видел, принимая условия оферты.
-  cardText?: string;
 }
 
 // Создаёт заявку. Ни команде, ни Софии ничего не уходит: команде
@@ -157,6 +162,41 @@ export async function createConsultRequest(
   // родитель может уйти на первом же шаге. Уведомление уходит после
   // шага 2, когда известно, как с человеком связаться.
   return request;
+}
+
+// Отдельное сообщение после «Оставить заявку»: что и когда происходит.
+// Заявку не создаёт — иначе «Назад» оставлял бы в базе заявку, которой
+// родитель не давал хода, и следующая попытка упёрлась бы в «заявка
+// уже у команды». Живую заявку проверяем здесь же, чтобы человек не
+// читал экран, который ничем не кончится.
+export async function showConsultHowItWorks(
+  ctx: Context,
+  session: Session,
+  keyboard: InlineKeyboard
+): Promise<void> {
+  const existing = await pendingRequest(session.telegramId);
+  if (existing) {
+    await logEvent(session.telegramId, "consult_signup_duplicate");
+    await replyStatic(ctx, texts.consultRequestExists(escapeHtml(env.TEAM_USERNAME)));
+    return;
+  }
+
+  await logEvent(session.telegramId, "consult_how_shown");
+  await replyStatic(ctx, texts.consultHowItWorks, {
+    link_preview_options: { is_disabled: true },
+    reply_markup: keyboard,
+  });
+}
+
+// «Назад» на экране порядка работы: убираем сообщение, карточка с
+// кнопками осталась выше. Если Telegram удалить не дал (сообщение
+// старше двух суток), оставляем как есть — врать кнопкой хуже.
+export async function hideConsultHowItWorks(ctx: Context): Promise<void> {
+  try {
+    await ctx.deleteMessage();
+  } catch (error) {
+    console.warn("Не удалось убрать сообщение о порядке работы:", error);
+  }
 }
 
 // Нажали «Записаться». Создаёт заявку и ведёт родителя дальше: либо

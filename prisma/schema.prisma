@@ -717,6 +717,8 @@ enum OfferEventType {
   consult_contact_shared
   consult_self_contact
   consult_wrong_contact
+  consult_how_shown
+  upsell_how_back
   consult_signup_duplicate
   consult_sent_to_specialist
   consult_status_changed

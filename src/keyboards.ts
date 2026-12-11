@@ -392,7 +392,7 @@ export function paymentKeyboard(price: string, url: string): InlineKeyboard {
 // оно живёт в тексте карточки, а кнопка остаётся про формат услуги.
 export function offerConsultCardKeyboard(price: string): InlineKeyboard {
   return new InlineKeyboard()
-    .text("Оставить заявку", "offer_consult_request")
+    .text("Оставить заявку", "offer_consult_how")
     .row()
     .text("← Назад", "offer_back");
 }
@@ -414,7 +414,7 @@ export function upsellOfferKeyboard(price: string): InlineKeyboard {
 
 export function upsellCardKeyboard(price: string): InlineKeyboard {
   return new InlineKeyboard()
-    .text(`Оставить заявку за ${price} ₽`, "upsell_request")
+    .text(`Оставить заявку за ${price} ₽`, "upsell_how")
     .row()
     .text("← Назад", "upsell_back");
 }
@@ -425,7 +425,25 @@ export function upsellCardKeyboard(price: string): InlineKeyboard {
 // Срок скидки вышел: заявку можно оставить по обычной цене, и цены
 // на кнопке нет — она уже названа в карточке.
 export function upsellExpiredKeyboard(): InlineKeyboard {
-  return new InlineKeyboard().text("Оставить заявку", "offer_consult_request");
+  return new InlineKeyboard().text("Оставить заявку", "offer_consult_how");
+}
+
+// Порядок работы перед заявкой. Заявка создаётся только по первой
+// кнопке: «Назад» убирает это сообщение, а карточка с кнопками
+// остаётся выше в чате. Префиксы разные, потому что до стадий кнопки
+// разбираются по ним: offer_ — основной оффер, upsell_ — скидка.
+export function consultHowKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("Отлично, мне подходит", "offer_consult_request")
+    .row()
+    .text("← Назад", "offer_consult_how_back");
+}
+
+export function upsellHowKeyboard(): InlineKeyboard {
+  return new InlineKeyboard()
+    .text("Отлично, мне подходит", "upsell_request")
+    .row()
+    .text("← Назад", "upsell_how_back");
 }
 
 // Сообщение вслед за примером плана: только кнопка покупки.

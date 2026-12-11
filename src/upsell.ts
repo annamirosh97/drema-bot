@@ -18,6 +18,8 @@ import {
   consultDiscountPriceRub,
   consultDiscountPriceText,
   consultPriceRub,
+  hideConsultHowItWorks,
+  showConsultHowItWorks,
   startConsultRequest,
 } from "./consult";
 import { allowedToSend } from "./consents";
@@ -28,6 +30,7 @@ import { escapeHtml, replyStatic, sendStatic } from "./send";
 import {
   upsellCardKeyboard,
   upsellExpiredKeyboard,
+  upsellHowKeyboard,
   upsellOfferKeyboard,
 } from "./keyboards";
 
@@ -209,6 +212,7 @@ type UpsellEvent =
   | "upsell_declined"
   | "upsell_expired_click"
   | "upsell_back"
+  | "upsell_how_back"
   | "upsell_skipped";
 
 async function logUpsellEvent(telegramId: bigint, type: UpsellEvent) {
@@ -265,8 +269,22 @@ export async function handleUpsell(ctx: Context, session: Session, callbackData:
   }
 
   // upsell_signup — кнопка «Записаться» из сообщений, ушедших до
-  // 29.10.2026: ведёт туда же, куда новая «Оставить заявку».
-  if (callbackData === "upsell_request" || callbackData === "upsell_signup") {
+  // 29.10.2026: ведёт туда же, куда новая «Оставить заявку», то есть к
+  // порядку работы, а не сразу к заявке.
+  if (callbackData === "upsell_how" || callbackData === "upsell_signup") {
+    if (Date.now() > offer.expiresAt.getTime()) {
+      await logUpsellEvent(session.telegramId, "upsell_expired_click");
+      return replyStatic(ctx, texts.upsellExpired, { reply_markup: upsellExpiredKeyboard() });
+    }
+    return showConsultHowItWorks(ctx, session, upsellHowKeyboard());
+  }
+
+  if (callbackData === "upsell_how_back") {
+    await logUpsellEvent(session.telegramId, "upsell_how_back");
+    return hideConsultHowItWorks(ctx);
+  }
+
+  if (callbackData === "upsell_request") {
     return handleUpsellSignup(ctx, session, offer);
   }
   if (callbackData === "upsell_decline") return handleUpsellDecline(ctx, session, offer, date);
@@ -289,7 +307,6 @@ async function handleUpsellSignup(ctx: Context, session: Session, offer: UpsellO
     priceRub: offer.priceRub,
     source: "AFTER_PDF",
     orderId: offer.orderId,
-    cardText: texts.upsellConsultCard(price(), fullPrice(offer), formatOfferDate(offer.expiresAt)),
   });
   if (!request) return;
 
