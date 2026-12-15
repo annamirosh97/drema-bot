@@ -1852,9 +1852,15 @@ export function startAdminServer(api: Api) {
 // Ссылка на заказ для сообщений в Telegram. Без PUBLIC_BASE_URL ссылки
 // не будет — лучше её отсутствие, чем битый адрес.
 // Оплата заказа одной строкой для страниц админки.
-// Отменить можно всё, что ещё не отправлено родителю. Нельзя — заказ,
-// за который заплачены настоящие деньги и возврат по которому не
-// отмечен: иначе человек остался бы без плана и без денег.
+// Отмену решают деньги, а не статус: нельзя закрыть заказ, за который
+// заплачены настоящие деньги и возврат по которому не отмечен, — иначе
+// человек остался бы и без плана, и без денег.
+//
+// Статус тут почти ни при чём, и это важно: отметка возврата переводит
+// заказ в REFUNDED, так что правило «нельзя отменить REFUNDED» делало
+// обещанный выход — «отметь возврат, потом отмени» — недостижимым.
+// Тестовые и бесплатные заказы отменяются в любом статусе: денег по ним
+// не было.
 export function orderCancelable(order: {
   status: string;
   priceRub: number;
@@ -1862,7 +1868,7 @@ export function orderCancelable(order: {
   isTestPayment: boolean;
   refundedAt: Date | null;
 }): boolean {
-  if (["SENT", "CANCELED", "REFUNDED"].includes(order.status)) return false;
+  if (order.status === "CANCELED") return false;
   const realMoney = Boolean(order.paidAt) && !order.isTestPayment && order.priceRub > 0;
   return !realMoney || Boolean(order.refundedAt);
 }

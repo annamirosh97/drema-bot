@@ -96,9 +96,13 @@ export function paymentBlock(id: number, p: OrderPayment): string {
   // Отмена закрывает заказ, не удаляя его: по закрытому видно, что
   // человек приходил. Родителю бот ничего не пишет — как и при
   // автоматической отмене неоплаченного заказа.
+  const cancelWarning =
+    p.status === "SENT"
+      ? `План уже отправлен родителю, отмена его не заберёт. Отменить заказ ${id}?`
+      : `Отменить заказ ${id}? Родителю бот ничего не напишет.`;
   const cancel = p.cancelable
     ? html`<form method="post" action="/admin/orders/${id}/cancel"
-            onsubmit="return confirm('Отменить заказ ${id}? Родителю бот ничего не напишет.')">
+            onsubmit="return confirm('${cancelWarning}')">
           <button type="submit" class="secondary">Отменить заказ</button>
         </form>`
     : "";
@@ -110,7 +114,8 @@ export function paymentBlock(id: number, p: OrderPayment): string {
         неиспользованным.</p>`
     : p.paidAt && !p.refundedAt && !p.isTest && p.priceRub > 0
       ? html`<p class="muted">Отменить оплаченный заказ нельзя, пока не отмечен возврат:
-          иначе человек останется с деньгами в Робокассе и без плана.</p>`
+          иначе человек останется без денег и без плана. Отметьте возврат — кнопка
+          отмены появится.</p>`
       : "";
 
   const hint = waiting
