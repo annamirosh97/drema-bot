@@ -22,6 +22,8 @@ function waitingPill(hours: number, status: string): string {
 
 export interface OrderPayment {
   status: string;
+  // Можно ли закрыть заказ руками: решает сервер, здесь только рисуем.
+  cancelable: boolean;
   priceRub: number;
   // Цена без скидки есть у всех заказов с ноября 2026; у старых её нет,
   // и тогда показывать нечего.
@@ -91,6 +93,26 @@ export function paymentBlock(id: number, p: OrderPayment): string {
         </form>`
       : "";
 
+  // Отмена закрывает заказ, не удаляя его: по закрытому видно, что
+  // человек приходил. Родителю бот ничего не пишет — как и при
+  // автоматической отмене неоплаченного заказа.
+  const cancel = p.cancelable
+    ? html`<form method="post" action="/admin/orders/${id}/cancel"
+            onsubmit="return confirm('Отменить заказ ${id}? Родителю бот ничего не напишет.')">
+          <button type="submit" class="secondary">Отменить заказ</button>
+        </form>`
+    : "";
+
+  const cancelHint = p.cancelable
+    ? html`<p class="muted">«Отменить заказ» закрывает его и не трогает родителя. Нужна,
+        когда заказ тестовый или создан по ошибке: после отмены человек может купить
+        план заново в том же прохождении. Промокод, если он был, снова считается
+        неиспользованным.</p>`
+    : p.paidAt && !p.refundedAt && !p.isTest && p.priceRub > 0
+      ? html`<p class="muted">Отменить оплаченный заказ нельзя, пока не отмечен возврат:
+          иначе человек останется с деньгами в Робокассе и без плана.</p>`
+      : "";
+
   const hint = waiting
     ? html`<p class="muted">«Отметить оплаченным» — на случай, когда деньги в кабинете
         Робокассы есть, а уведомление до бота не дошло. Родителю уйдёт
@@ -103,8 +125,8 @@ export function paymentBlock(id: number, p: OrderPayment): string {
   return html`<div class="card">
     <h2>Оплата</h2>
     <table class="kv">${raw(rows)}</table>
-    <div class="row-actions">${raw(markPaid + markRefund)}</div>
-    ${raw(hint)}
+    <div class="row-actions">${raw(markPaid + markRefund + cancel)}</div>
+    ${raw(hint)}${raw(cancelHint)}
   </div>`;
 }
 
@@ -118,12 +140,18 @@ export function renderOrderPaymentPage(data: {
   payment: OrderPayment;
   justPaid: boolean;
   justRefunded: boolean;
+  justCanceled: boolean;
+  error: string;
 }): string {
-  const banner = data.justPaid
-    ? html`<div class="banner">Заказ отмечен оплаченным, план собирается.</div>`
-    : data.justRefunded
-      ? html`<div class="banner">Возврат отмечен.</div>`
-      : "";
+  const banner = data.error
+    ? html`<div class="banner warn">${data.error}</div>`
+    : data.justPaid
+      ? html`<div class="banner">Заказ отмечен оплаченным, план собирается.</div>`
+      : data.justRefunded
+        ? html`<div class="banner">Возврат отмечен.</div>`
+        : data.justCanceled
+          ? html`<div class="banner">Заказ отменён. Родителю бот ничего не написал.</div>`
+          : "";
 
   return page(
     `Заказ #${data.id}`,

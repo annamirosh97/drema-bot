@@ -3157,7 +3157,23 @@ export async function runPdfGeneration(api: Api, orderId: number, reviewerCommen
       },
     });
 
-    await prisma.order.update({ where: { id: orderId }, data: { status: "DRAFT_READY" } });
+    const stillOurs = await prisma.order.updateMany({
+      where: { id: orderId, status: { notIn: ["CANCELED", "REFUNDED"] } },
+      data: { status: "DRAFT_READY" },
+    });
+
+    // Заказ отменили, пока собирался план. Черновик уже записан — он
+    // пригодится, если отмену сделали по ошибке, — но заказ в работу не
+    // возвращаем и «черновик готов» не пишем: это сказало бы, что можно
+    // отправлять.
+    if (stillOurs.count === 0) {
+      return api.sendMessage(
+        adminChatId,
+        `🚫 Заказ PDF #${orderId} отменили, пока собирался план.\n` +
+          `${formatUsageLine(draft.usage)}\n\nЧерновик сохранён, родителю ничего не ушло.` +
+          (orderUrl(orderId) ? `\n\nЗаказ: ${orderUrl(orderId)}` : "")
+      );
+    }
 
     const memoWarning = draft.memoReady
       ? ""
@@ -3180,8 +3196,13 @@ export async function runPdfGeneration(api: Api, orderId: number, reviewerCommen
     if (!redFlag) console.error(`Не удалось собрать PDF для заказа #${orderId}:`, error);
 
     await logOfferEvent(order.telegramId, "order_generation_failed");
+    // Отменённый заказ не переводим в «сломалось»: отмена важнее, иначе
+    // он снова всплыл бы в очереди как требующий внимания.
     await prisma.order
-      .update({ where: { id: orderId }, data: { status: "FAILED", failReason: reason } })
+      .updateMany({
+        where: { id: orderId, status: { notIn: ["CANCELED", "REFUNDED"] } },
+        data: { status: "FAILED", failReason: reason },
+      })
       .catch((dbError) => console.error("И статус заказа обновить не вышло:", dbError));
 
     await api

@@ -1339,6 +1339,8 @@ export function startAdminServer(api: Api) {
           payment: paymentOf(order),
           justPaid: req.query.paid === "1",
           justRefunded: req.query.refunded === "1",
+          justCanceled: req.query.canceled === "1",
+          error: typeof req.query.error === "string" ? req.query.error : "",
         })
       );
     }
@@ -1419,6 +1421,36 @@ export function startAdminServer(api: Api) {
     });
     if (updated.count) await logAdminAction(adminId(req), "order_marked_refunded", "order", String(id));
     res.redirect(`/admin/orders/${id}?refunded=1`);
+  });
+
+  // Закрыть заказ руками: он тестовый или создан по ошибке. Заказ не
+  // удаляется — по закрытому видно, что человек приходил, — и родителю
+  // бот ничего не пишет, как и при автоматической отмене неоплаченного.
+  app.post("/admin/orders/:id/cancel", async (req, res) => {
+    const id = Number(req.params.id);
+    const order = await prisma.order.findUnique({ where: { id } });
+    if (!order) return res.status(404).send("Заказ не найден.");
+    if (!orderCancelable(order)) {
+      return res.redirect(`/admin/orders/${id}?error=${encodeURIComponent(
+        "Этот заказ отменить нельзя: он отправлен, уже закрыт или оплачен настоящими деньгами без отметки возврата."
+      )}`);
+    }
+
+    const claimed = await prisma.order.updateMany({
+      where: { id, status: order.status },
+      data: { status: "CANCELED", canceledAt: new Date() },
+    });
+    if (!claimed.count) return res.redirect(`/admin/orders/${id}`);
+
+    // Промокод снова считается неиспользованным: человек по нему ничего
+    // не получил, и лимит кода тратить на отменённый заказ незачем.
+    if (order.promoCodeId) {
+      await prisma.promoRedemption.deleteMany({ where: { orderId: id } });
+    }
+
+    await logEvent(order.telegramId, "order_canceled_unpaid", { source: "admin" });
+    await logAdminAction(adminId(req), "order_canceled", "order", String(id));
+    res.redirect(`/admin/orders/${id}?canceled=1`);
   });
 
   app.post("/admin/orders/:id/save", async (req, res) => {
@@ -1820,6 +1852,21 @@ export function startAdminServer(api: Api) {
 // Ссылка на заказ для сообщений в Telegram. Без PUBLIC_BASE_URL ссылки
 // не будет — лучше её отсутствие, чем битый адрес.
 // Оплата заказа одной строкой для страниц админки.
+// Отменить можно всё, что ещё не отправлено родителю. Нельзя — заказ,
+// за который заплачены настоящие деньги и возврат по которому не
+// отмечен: иначе человек остался бы без плана и без денег.
+export function orderCancelable(order: {
+  status: string;
+  priceRub: number;
+  paidAt: Date | null;
+  isTestPayment: boolean;
+  refundedAt: Date | null;
+}): boolean {
+  if (["SENT", "CANCELED", "REFUNDED"].includes(order.status)) return false;
+  const realMoney = Boolean(order.paidAt) && !order.isTestPayment && order.priceRub > 0;
+  return !realMoney || Boolean(order.refundedAt);
+}
+
 function paymentOf(order: {
   status: string;
   priceRub: number;
@@ -1833,6 +1880,7 @@ function paymentOf(order: {
 }) {
   return {
     status: order.status,
+    cancelable: orderCancelable(order),
     priceRub: order.priceRub,
     basePriceRub: order.basePriceRub ?? null,
     promoCodeId: order.promoCode?.id ?? null,
