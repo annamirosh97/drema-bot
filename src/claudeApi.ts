@@ -85,6 +85,16 @@ export class RedFlagError extends Error {
 // ── Один вызов модели ───────────────────────────────────────────────
 
 const MAX_TOKENS = 1500;
+
+// Потолок первого шага. Методология просит у него 250–350 слов, то есть
+// около 900 токенов, но строк в ответе стало больше: пометки о нехватке
+// данных, об ограничениях и о постороннем тексте в анкете. На подробной
+// анкете ответ упирался в прежние 1500 и обрывался — черновик при этом
+// не создавался вовсе.
+//
+// Потолок деньгами не оплачивается: токены на выходе считаются по
+// факту. Он нужен только чтобы длинный ответ дошёл до конца.
+export const ANALYSIS_MAX_TOKENS = 4000;
 const TELEGRAM_MESSAGE_LIMIT = 4096;
 
 const client = new Anthropic({ apiKey: env.ANTHROPIC_API_KEY });
@@ -306,6 +316,7 @@ export async function generateRecommendationDraft(
       system: METHODOLOGY_ANALYSIS,
       userText: `Вот заполненная анкета.\n\n${wrapParentAnswers(prepText)}`,
       sessionId,
+      maxTokens: ANALYSIS_MAX_TOKENS,
     });
     usage.push(result.usage);
 
