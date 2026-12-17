@@ -757,24 +757,6 @@ export function startAdminServer(api: Api) {
     return { rec, session, age: age?.answerText ?? null };
   }
 
-  // Пункты плана лежат у разбора. Отдельная функция, потому что их
-  // показывают две карточки — разбора и заказа, — и собираться они
-  // должны одинаково.
-  const planTeaserOf = (rec: {
-    planTeaserStatus: string | null;
-    planTeaserItems: string[];
-    planTeaserRaw: string | null;
-    planTeaserRejectReason: string | null;
-  } | null) =>
-    rec
-      ? {
-          status: rec.planTeaserStatus,
-          items: rec.planTeaserItems,
-          raw: rec.planTeaserRaw,
-          rejectReason: rec.planTeaserRejectReason,
-        }
-      : null;
-
   app.get("/admin/analysis/:telegramId", async (req, res) => {
     let telegramId: bigint;
     try {
@@ -809,7 +791,6 @@ export function startAdminServer(api: Api) {
         message1: rec.message1 ?? "",
         message2: rec.message2 ?? "",
         analysis: rec.analysis,
-        planTeaser: planTeaserOf(rec),
         deliveryError: rec.deliveryError,
         edited:
           (rec.aiMessage1 !== null && rec.aiMessage1 !== rec.message1) ||
@@ -1384,7 +1365,6 @@ export function startAdminServer(api: Api) {
         rawPlan: draft.rawPlan,
         questionnaire: await buildPrepText(order.telegramId),
         analysis: recommendation?.analysis ?? "нет",
-        planTeaser: planTeaserOf(recommendation ?? null),
         message1: recommendation?.message1 ?? "нет",
         message2: recommendation?.message2 ?? "нет",
         relaxationMemo: readRelaxationMemo(group),

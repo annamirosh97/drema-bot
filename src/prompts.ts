@@ -66,12 +66,6 @@ function loadPlanPrompt(): string {
 export const PLAN_PROMPT = loadPlanPrompt();
 export const WRITER_PROMPT = stripLeadingHtmlComment(readProjectFile("prompts/paid-pdf-p2-writer.md"));
 
-// Промпт шага «Пункты плана». Подстановок в нём нет: пример внутри
-// самодостаточный, а правила проверяются в src/planTeaser.ts.
-export const PLAN_TEASER_PROMPT = stripLeadingHtmlComment(
-  readProjectFile("prompts/plan-teaser.md")
-);
-
 // ── Памятки по расслаблению ─────────────────────────────────────────
 
 export type RelaxationGroup = "4-6" | "6-9" | "9-12";

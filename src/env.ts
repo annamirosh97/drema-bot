@@ -54,18 +54,6 @@ export const env = {
   ANALYSIS_AUTOSEND: (process.env.ANALYSIS_AUTOSEND ?? "true") !== "false",
   ANALYSIS_MODEL: process.env.ANALYSIS_MODEL || "claude-opus-5",
   WRITER_MODEL: process.env.WRITER_MODEL || "claude-opus-5",
-  // Шаг «Пункты плана»: 2–3 строки для предложения плана, считаются
-  // параллельно шагу 2. По умолчанию та же модель, что пишет разбор, —
-  // задача того же рода и тем же голосом.
-  PLAN_TEASER_MODEL: process.env.PLAN_TEASER_MODEL || process.env.WRITER_MODEL || "claude-opus-5",
-  // Сколько ждать пункты после того, как разбор уже ушёл родителю.
-  // Ноль — не ждать вовсе: так проверяется запасной текст.
-  PLAN_TEASER_TIMEOUT_SEC: (() => {
-    const raw = process.env.PLAN_TEASER_TIMEOUT_SEC;
-    if (raw === undefined || raw.trim() === "") return 15;
-    const value = Number(raw);
-    return Number.isFinite(value) && value >= 0 ? value : 15;
-  })(),
   // Цена платного PDF, в рублях. Одна для всех.
   PDF_PRICE_RUB: parseInt(process.env.PDF_PRICE_RUB ?? "990", 10) || 990,
   // Цена консультации специалиста, в рублях.

@@ -146,15 +146,6 @@ Railway выдаст адрес вида `drema-bot-production.up.railway.app` �
 | `ANTHROPIC_API_KEY` | ключ Claude API из console.anthropic.com → API keys |
 | `ANALYSIS_MODEL` | модель шага 1, по умолчанию `claude-opus-5` |
 | `WRITER_MODEL` | модель шага 2, по умолчанию `claude-opus-5` |
-| `PLAN_TEASER_MODEL` | модель шага «Пункты плана», по умолчанию та же, что у шага 2 |
-| `PLAN_TEASER_TIMEOUT_SEC` | сколько ждать пункты после отправки разбора, по умолчанию `15`. Ноль — не ждать вовсе, так проверяется запасной текст |
-| `PDF_PRICE_RUB` | цена платного PDF в рублях (по умолчанию `990`) |
-| `CONSULT_PRICE_RUB` | цена консультации в рублях (по умолчанию `4190`) |
-| `SPECIALIST_USERNAME` | username специалиста без «@» (по умолчанию `sophiazolotova`) |
-| `CONSULT_SPECIALIST_TELEGRAM_ID` | Telegram ID специалиста. Задан — заявки уходят и ей |
-| `UPSELL_PRICE_RUB` | цена консультации со скидкой после покупки плана (по умолчанию `3190`) |
-| `UPSELL_VALID_HOURS` | сколько часов действует скидка (по умолчанию `24`) |
-| `UPSELL_DELAY_MIN` | через сколько минут после PDF приходит предложение (по умолчанию `2`) |
 | `PDF_PLAN_MODEL` | модель шага P1 «План», по умолчанию `claude-opus-5` |
 | `PDF_WRITER_MODEL` | модель шага P2 «Текст», по умолчанию `claude-opus-5` |
 | `ADMIN_LOGIN` | логин к веб-админке |
