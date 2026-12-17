@@ -77,6 +77,48 @@ export function renderQueuePage(data: QueueData): string {
 
 // ── Редактор бесплатного разбора ────────────────────────────────────
 
+// Пункты, обещанные родителю в предложении плана. Статус здесь важнее
+// самих пунктов: по нему видно, увидел родитель персональные строки или
+// общий запасной текст.
+export interface PlanTeaser {
+  status: string | null;
+  items: string[];
+  raw: string | null;
+  rejectReason: string | null;
+}
+
+const TEASER_STATUS: Record<string, string> = {
+  OK: "пункты показаны родителю",
+  FALLBACK_TIMEOUT: "не успели — ушёл общий текст",
+  FALLBACK_INVALID: "не прошли проверку — ушёл общий текст",
+  FALLBACK_ERROR: "вызов упал — ушёл общий текст",
+};
+
+export function planTeaserBlock(teaser: PlanTeaser | null): string {
+  if (!teaser?.status) return "";
+
+  const label = TEASER_STATUS[teaser.status] ?? teaser.status;
+  const items = teaser.items.length
+    ? html`<ul>
+        ${raw(teaser.items.map((item) => html`<li>${item}</li>`).join(""))}
+      </ul>`
+    : "";
+  const reason = teaser.rejectReason
+    ? html`<p class="muted">Причина: ${teaser.rejectReason}</p>`
+    : "";
+  // Сырой ответ нужен ровно тогда, когда пунктов нет: иначе смотреть,
+  // что именно не пропустила проверка, было бы не на чем.
+  const rawAnswer =
+    teaser.raw && !teaser.items.length
+      ? html`<details><summary>Что ответила модель</summary><pre>${teaser.raw}</pre></details>`
+      : "";
+
+  return html`<details class="card">
+    <summary>Пункты плана — ${label}</summary>
+    ${raw(items)}${raw(reason)}${raw(rawAnswer)}
+  </details>`;
+}
+
 export interface AnalysisEditorData {
   telegramId: string;
   parentName: string;
@@ -93,6 +135,7 @@ export interface AnalysisEditorData {
   message1: string;
   message2: string;
   analysis: string | null;
+  planTeaser: PlanTeaser | null;
   deliveryError: string | null;
   edited: boolean;
   notice: string | null;
@@ -236,7 +279,8 @@ export function renderAnalysisEditor(data: AnalysisEditorData): string {
               <pre>${data.analysis}</pre>
             </details>`
           : ""
-      )}`
+      )}
+      ${raw(planTeaserBlock(data.planTeaser))}`
   );
 }
 

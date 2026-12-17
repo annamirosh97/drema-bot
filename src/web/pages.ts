@@ -4,6 +4,7 @@
 import { PdfContent, ScheduleVariant } from "../paidPdf";
 import { SCHEDULE_DISCLAIMER } from "../pdfTexts";
 import { PDF_LABELS } from "./feedbackPages";
+import { planTeaserBlock, type PlanTeaser } from "./queuePages";
 import { escape, html, page, raw } from "./html";
 
 
@@ -194,6 +195,9 @@ export interface OrderPageData {
   rawPlan: string;
   questionnaire: string;
   analysis: string;
+  // Пункты, обещанные родителю в предложении плана. Проверяющему они
+  // нужны рядом с ВЫВОДАМИ: план обязан раскрыть каждый из них.
+  planTeaser: PlanTeaser | null;
   message1: string;
   message2: string;
   relaxationMemo: string;
@@ -294,6 +298,7 @@ export function renderOrderPage(data: OrderPageData): string {
       <h2>Исходные данные</h2>
       ${raw(collapsible("Ответы анкеты", data.questionnaire))}
       ${raw(collapsible("ВЫВОДЫ анализа", data.analysis))}
+      ${raw(planTeaserBlock(data.planTeaser))}
       ${raw(collapsible("Сообщение 1, отправленное родителю", data.message1))}
       ${raw(collapsible("Сообщение 2, отправленное родителю", data.message2))}
       ${raw(collapsible("Полный ответ шага «План» (P1)", data.rawPlan))}

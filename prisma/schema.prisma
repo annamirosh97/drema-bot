@@ -170,6 +170,17 @@ model Recommendation {
   // но текст хранится строкой: в админке он показывается как есть.
   cancelReason  String?
   cancelledAt   DateTime?
+  // Пункты для предложения плана: 2–3 строки, собранные из ВЫВОДОВ
+  // отдельным вызовом. Пустой массив и FALLBACK_* значат, что родителю
+  // ушёл запасной текст с общими строками.
+  //
+  // Сырой ответ и причина отклонения хранятся, чтобы разбирать, почему
+  // проверка не пропустила набор: сами пункты в таком случае не
+  // сохраняются, и без сырого ответа смотреть было бы не на что.
+  planTeaserItems        String[]          @default([])
+  planTeaserStatus       PlanTeaserStatus?
+  planTeaserRaw          String?
+  planTeaserRejectReason String?
   createdAt     DateTime             @default(now())
 
   session Session @relation(fields: [telegramId], references: [telegramId], onDelete: Cascade)
@@ -644,6 +655,16 @@ model DailyCounter {
 
 // Воронка оффера: показ экрана выбора, открытие карточек, возврат
 // назад, клик по примеру, покупка плана, запись на консультацию, отказ.
+// Чем кончился вызов «Пункты плана». OK — пункты прошли проверку и
+// показаны родителю, остальное значит запасной текст: не успели за
+// таймаут, ответ не прошёл проверку, вызов упал.
+enum PlanTeaserStatus {
+  OK
+  FALLBACK_TIMEOUT
+  FALLBACK_INVALID
+  FALLBACK_ERROR
+}
+
 enum OfferEventType {
   offer_shown
   example_clicked
@@ -819,6 +840,9 @@ enum OfferEventType {
   support_message_in
   support_reply_out
   support_unsupported_type
+
+  // Предложение плана после разбора.
+  plan_teaser_result
 
   // Служебное.
   closed_mode_blocked

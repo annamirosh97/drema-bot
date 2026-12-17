@@ -16,6 +16,8 @@ import { env } from "./env";
 import { METHODOLOGY_ANALYSIS } from "./methodology-analysis";
 import { VOICE_PROMPT } from "./voicePrompt";
 import { wrapParentAnswers, injectionWarnings } from "./parentText";
+import { PLAN_TEASER_PROMPT } from "./prompts";
+import { fallback, interpret, type PlanTeaserResult } from "./planTeaser";
 
 // ── Цены ────────────────────────────────────────────────────────────
 
@@ -52,7 +54,7 @@ interface UsageCounters {
 }
 
 // Шаги бесплатной части (analysis, writer) и платной (pdf_plan, pdf_writer).
-export type ApiStep = "analysis" | "writer" | "pdf_plan" | "pdf_writer";
+export type ApiStep = "analysis" | "writer" | "plan_teaser" | "pdf_plan" | "pdf_writer";
 
 export interface ApiCallUsage extends UsageCounters {
   step: ApiStep;
@@ -68,6 +70,11 @@ export interface RecommendationDraft {
   message1: string;
   message2: string;
   usage: ApiCallUsage[];
+  // Пункты для предложения плана. Обещание, а не готовый результат:
+  // вызов идёт параллельно шагу 2, и дожидаются его уже после того, как
+  // разбор ушёл родителю (awaitPlanTeaser). Расход этого вызова в usage
+  // не попадает — он записывается отдельно, когда вызов завершится.
+  teaser: Promise<PlanTeaserResult>;
   // Непустой список означает: отправлять можно, но админу стоит взглянуть.
   warnings: string[];
 }
@@ -337,6 +344,11 @@ export async function generateRecommendationDraft(
     throw new RedFlagError(analysisResult.text);
   }
 
+  // Пункты считаются параллельно шагу 2: родитель и так ждёт разбор
+  // десятки секунд, и прибавлять к этому ещё один вызов нельзя.
+  // Повтора у шага нет — не получилось, значит уйдёт запасной текст.
+  const teaser = startPlanTeaser(analysisResult.text, sessionId);
+
   const writerResult = await withOneRetry(async () => {
     const result = await callClaude({
       step: "writer",
@@ -364,6 +376,7 @@ export async function generateRecommendationDraft(
     analysis: analysisResult.text,
     message1: writerResult.message1,
     message2: writerResult.message2,
+    teaser,
     usage,
     warnings: [
       ...collectWarnings(writerResult.message1, writerResult.message2),
@@ -374,6 +387,30 @@ export async function generateRecommendationDraft(
       ...injectionWarnings(prepText),
     ],
   };
+}
+
+// Шаг «Пункты плана». Никогда не падает: для родителя неудача этого шага
+// не ошибка, а запасной текст с общими строками. Поэтому и повтора нет —
+// лишние пятнадцать секунд дороже персональных пунктов.
+export function startPlanTeaser(analysis: string, sessionId: string): Promise<PlanTeaserResult> {
+  return callClaude({
+    step: "plan_teaser",
+    model: env.PLAN_TEASER_MODEL,
+    system: PLAN_TEASER_PROMPT,
+    userText: analysis,
+    sessionId,
+    // Три пункта по девяносто знаков. Запас нужен только на случай, если
+    // модель начнёт рассуждать вместо ответа: тогда разбор ответа ничего
+    // не найдёт и уйдёт запасной текст.
+    maxTokens: 1000,
+  }).then(
+    (result) => interpret(result.text, result.usage),
+    (error) => {
+      const reason = error instanceof Error ? error.message : String(error);
+      console.error("Шаг «Пункты плана» не удался:", error);
+      return fallback("FALLBACK_ERROR", reason, null);
+    }
+  );
 }
 
 // Короткая строка для сообщения админу: сколько стоил этот разбор.

@@ -8,6 +8,7 @@ import { replyPhotoStatic, replyStatic, sendStatic } from "./send";
 import { allowedToSend } from "./consents";
 import { MENU_CALLBACKS, sendDocs, sendMenu, sendSupport, sendTeam } from "./menu";
 import { logEvent } from "./events";
+import { awaitPlanTeaser, type PlanTeaserResult } from "./planTeaser";
 import { completeAttempt, markAttemptStep, startAttempt } from "./attempts";
 import {
   QUIZ_DONE_REASON,
@@ -1738,6 +1739,53 @@ async function sendGuideAfterQuiz(ctx: Context, telegramId: bigint) {
   await logOnboarding(telegramId, "guide_sent");
 }
 
+// Дожидается пунктов плана и кладёт итог к разбору.
+//
+// Ждать начинаем здесь, а не при сборке черновика: по ТЗ таймаут идёт от
+// момента, когда разбор уже у родителя. Пока он читает два сообщения,
+// пункты обычно успевают прийти, и ожидание для него незаметно.
+//
+// Ничего не бросает: шаг необязательный, и родителю в худшем случае
+// уйдёт запасной текст. Упасть здесь значило бы уронить отправку разбора,
+// который уже дошёл.
+async function settlePlanTeaser(
+  telegramId: bigint,
+  attempt: number,
+  pending: Promise<PlanTeaserResult>
+): Promise<PlanTeaserResult> {
+  // Опоздавший ответ всё равно оплачен — расход записываем, когда он
+  // придёт. Сами пункты в этот момент уже не нужны: родителю ушёл
+  // запасной текст, и подменять обещание задним числом нельзя.
+  const result = await awaitPlanTeaser(pending, (late) => {
+    if (late.usage) void recordApiCalls([late.usage]);
+  });
+
+  if (result.usage) await recordApiCalls([result.usage]).catch(() => {});
+
+  try {
+    await prisma.recommendation.update({
+      where: { telegramId_attempt: { telegramId, attempt } },
+      data: {
+        planTeaserItems: result.items,
+        planTeaserStatus: result.status,
+        planTeaserRaw: result.raw,
+        planTeaserRejectReason: result.rejectReason,
+      },
+    });
+  } catch (error) {
+    console.error(`Не удалось сохранить пункты плана для #${telegramId}:`, error);
+  }
+
+  // В журнал — статус и причина одной строкой: по ней в /stats видно,
+  // какая доля предложений ушла с пунктами, а какая с запасным текстом.
+  await logEvent(telegramId, "plan_teaser_result", {
+    attempt,
+    source: result.rejectReason ? `${result.status}:${result.rejectReason}` : result.status,
+  });
+
+  return result;
+}
+
 // Порядок сообщений админу после подтверждения анкеты: сначала отбивка,
 // затем сама анкета, затем «готовлю черновик» и уже сам черновик.
 // Сбой отбивки не должен отменять генерацию — она важнее.
@@ -1823,7 +1871,7 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
       const session = await prisma.session.findUnique({ where: { telegramId } });
       try {
         if (!session) throw new Error("нет сессии, некуда отправлять");
-        await sendApprovedRecommendation(api, telegramId, session.chatId);
+        await sendApprovedRecommendation(api, telegramId, session.chatId, draft.teaser);
         await api.sendMessage(
           adminChatId,
           `✅ Разбор #${telegramId} отправлен автоматически.\n${formatUsageLine(draft.usage)}` +
@@ -1834,6 +1882,7 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
         // отправить руками. Молчать нельзя: родитель ждёт.
         const reason = error instanceof Error ? error.message : String(error);
         console.error(`Не удалось отправить разбор #${telegramId} автоматически:`, error);
+        await settlePlanTeaser(telegramId, attempt, draft.teaser);
         await api.sendMessage(
           adminChatId,
           `⚠️ Разбор #${telegramId} не ушёл автоматически.\n\nПричина: ${reason}\n\n` +
@@ -1842,6 +1891,11 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
       }
       return;
     }
+
+    // Разбор ждёт человека. Пункты считаем здесь: при /approve обещания
+    // уже не будет, а предложение после ручной отправки должно уйти с
+    // теми же пунктами, что и после автоматической.
+    await settlePlanTeaser(telegramId, attempt, draft.teaser);
 
     await api.sendMessage(
       adminChatId,
@@ -1884,7 +1938,10 @@ export async function generateDraftForAdmin(api: Api, telegramId: bigint) {
 //
 // В памяти процесса, а не в базе: живёт минуты, до перезапуска, и
 // предназначен одному человеку.
-const lastRegen = new Map<string, { analysis: string; message1: string; message2: string }>();
+const lastRegen = new Map<
+  string,
+  { analysis: string; message1: string; message2: string; teaser: PlanTeaserResult }
+>();
 
 // Сохранить последний пробный прогон как черновик — то, что отправит
 // /approve. Возвращает false, если пробы не было или процесс успел
@@ -1901,6 +1958,13 @@ export async function keepLastRegen(telegramId: bigint): Promise<boolean> {
       aiMessage2: draft.message2,
       message1: draft.message1,
       message2: draft.message2,
+      // Пункты из этого же прогона: сохранять разбор без них значило бы
+      // оставить у него пункты прошлой пробы, посчитанные по другим
+      // ВЫВОДАМ. Родителю тогда пообещали бы не то, что в плане.
+      planTeaserItems: draft.teaser.items,
+      planTeaserStatus: draft.teaser.status,
+      planTeaserRaw: draft.teaser.raw,
+      planTeaserRejectReason: draft.teaser.rejectReason,
     },
   });
   lastRegen.delete(String(telegramId));
@@ -1920,7 +1984,23 @@ export async function regenerateForAdmin(api: Api, telegramId: bigint) {
     const draft = await generateRecommendationDraft(await buildPrepText(telegramId), String(telegramId));
     await recordApiCalls(draft.usage);
 
+    // В пробном прогоне ждём пункты полностью: родителя здесь нет,
+    // торопиться не за кем, а по кейсам нужно видеть именно их.
+    const teaser = await awaitPlanTeaser(draft.teaser);
+    if (teaser.usage) await recordApiCalls([teaser.usage]).catch(() => {});
+
     await sendLongMessage(api, BigInt(adminChatId), `ВЫВОДЫ (шаг 1):\n\n${draft.analysis}`);
+    await sendLongMessage(
+      api,
+      BigInt(adminChatId),
+      `Пункты плана (${teaser.status}):\n\n` +
+        (teaser.items.length
+          ? teaser.items.map((item) => `✨ ${item}`).join("\n")
+          : `запасной текст — ${teaser.rejectReason ?? "причина не записана"}`) +
+        (teaser.status === "FALLBACK_INVALID" && teaser.raw
+          ? `\n\nЧто ответила модель:\n${teaser.raw}`
+          : "")
+    );
     await sendLongMessage(api, BigInt(adminChatId), formatDraftMessage(texts.draftHeading1, draft.message1), true);
     await sendLongMessage(api, BigInt(adminChatId), formatDraftMessage(texts.draftHeading2, draft.message2), true);
 
@@ -1928,6 +2008,7 @@ export async function regenerateForAdmin(api: Api, telegramId: bigint) {
       analysis: draft.analysis,
       message1: draft.message1,
       message2: draft.message2,
+      teaser,
     });
 
     const warningLine = draft.warnings.length ? `\n⚠️ ${draft.warnings.join("; ")}` : "";
@@ -3387,7 +3468,12 @@ export async function deliverRecommendation(
 
 // Автоматический путь (/approve): отправляем пользователю тот черновик,
 // который бот подготовил сам и показал тебе на проверку.
-export async function sendApprovedRecommendation(api: Api, telegramId: bigint, chatId: bigint) {
+export async function sendApprovedRecommendation(
+  api: Api,
+  telegramId: bigint,
+  chatId: bigint,
+  pendingTeaser?: Promise<PlanTeaserResult>
+) {
   const recommendation = await currentRecommendation(telegramId);
 
   // Человек начал анкету заново, пока черновик ждал проверки.
@@ -3421,6 +3507,13 @@ export async function sendApprovedRecommendation(api: Api, telegramId: bigint, c
     await logOfferEvent(telegramId, "analysis_send_failed");
     await saveDeliveryError(telegramId, error);
     throw error;
+  }
+
+  // Разбор у родителя — вот отсюда и отсчитывается таймаут пунктов.
+  // При ручной отправке (/approve) обещания нет: пункты к этому моменту
+  // уже посчитаны и лежат у разбора.
+  if (pendingTeaser) {
+    await settlePlanTeaser(telegramId, recommendation.attempt, pendingTeaser);
   }
 
   await markSentAndShowOffer(api, telegramId, chatId);
