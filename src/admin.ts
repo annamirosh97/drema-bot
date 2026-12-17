@@ -368,6 +368,86 @@ export function buildConsultBlock(input: ConsultStatsInput): string {
   return lines.join("\n");
 }
 
+// ── Предложение плана в /stats ──────────────────────────────────────
+
+// Новый путь: одно сообщение сразу после разбора вместо «Поддержки» и
+// «Выбора». Старая воронка «Выбора» рядом остаётся — по ней видно
+// историю до 17.12.2026, и сравнивать нужно именно с ней.
+//
+// Считаем по людям, а не по событиям: один человек может нажать
+// «Получить план» дважды, и это всё равно одна конверсия.
+//
+// Нажатия кнопок, а не заказы: заказ может не состояться (человек
+// бросил оплату), а нас здесь интересует само сообщение — сколько людей
+// оно сдвинуло с места. Заказы по напоминанию считаются отдельно, у них
+// для этого есть своё событие.
+export function buildPlanOfferBlock(
+  events: { telegramId: bigint; type: string; source?: string | null }[],
+  days: number
+): string {
+  const users = (type: string) =>
+    new Set(events.filter((e) => e.type === type).map((e) => String(e.telegramId)));
+
+  const shown = users("plan_offer_shown");
+  const buy = users("plan_offer_buy_clicked");
+  const example = users("plan_offer_example");
+  const promo = users("plan_offer_promo");
+  const consult = users("plan_offer_consult");
+  const declined = users("plan_offer_declined");
+
+  const reminderSent = users("plan_reminder_sent");
+  const reminderBuy = users("plan_reminder_buy_clicked");
+  const reminderOrder = users("plan_order_after_reminder");
+  const suppressed = users("plan_reminder_suppressed");
+
+  const pct = (part: number, whole: number) =>
+    whole ? `${Math.round((part / whole) * 100)}%` : "—";
+
+  const line = (label: string, who: Set<string>) =>
+    `  ${label}: ${who.size} (${pct(who.size, shown.size)})`;
+
+  const lines = [
+    `Предложение плана за ${days} дн.:`,
+    `  показано: ${shown.size}`,
+    line("получить план", buy),
+    line("пример плана", example),
+    line("промокод", promo),
+    line("консультация", consult),
+    line("«Пока не нужно»", declined),
+  ];
+
+  // Шесть человек из двенадцати в первой волне не нажали на предложении
+  // ничего. Эта строка — ровно про них: без неё молчание выглядит как
+  // отказ, хотя отказ люди оформляют кнопкой.
+  const touched = new Set([...buy, ...example, ...promo, ...consult, ...declined]);
+  const silent = [...shown].filter((id) => !touched.has(id)).length;
+  lines.push(`  не нажали ничего: ${silent} (${pct(silent, shown.size)})`);
+
+  lines.push("");
+  lines.push(`  напоминание отправлено: ${reminderSent.size}`);
+  lines.push(
+    `    получить план из напоминания: ${reminderBuy.size} (${pct(reminderBuy.size, reminderSent.size)})`
+  );
+  lines.push(
+    `    заказов после напоминания: ${reminderOrder.size} (${pct(reminderOrder.size, reminderSent.size)})`
+  );
+  lines.push(`  не отправлено: ${suppressed.size}`);
+
+  // Причины молчания: по ним видно, напоминание не ушло потому, что
+  // человек уже всё сделал сам, или потому, что мы ему писать не можем.
+  const reasons = new Map<string, number>();
+  for (const event of events) {
+    if (event.type !== "plan_reminder_suppressed") continue;
+    const reason = event.source ?? "без причины";
+    reasons.set(reason, (reasons.get(reason) ?? 0) + 1);
+  }
+  for (const [reason, count] of [...reasons.entries()].sort((a, b) => b[1] - a[1])) {
+    lines.push(`    ${reason}: ${count}`);
+  }
+
+  return lines.join("\n");
+}
+
 export function buildQuizReminderBlock(
   events: { telegramId: bigint; type: string }[],
   stopQuestions: (number | null)[],
@@ -1199,6 +1279,8 @@ export function registerAdminCommands(bot: Bot) {
         `Отказались на согласии: ${declined}\n` +
         `Ушли с экрана здоровья за 30 дней: ${healthExits} (со своими)\n` +
         `Завершили анкету: ${completed}\n\n` +
+        `${buildPlanOfferBlock(funnelEvents, days)}\n\n` +
+        `Старая воронка «Выбора» (сообщения до 17.12.2026):\n` +
         `Экран выбора показан: ${shown.size}\n` +
         `Открыли карточку плана: ${pdfCard.size} (${pct(pdfCard.size, shown.size)})\n` +
         `Открыли карточку консультации: ${consultCard.size} (${pct(consultCard.size, shown.size)})\n` +
