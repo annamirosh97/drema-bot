@@ -36,6 +36,11 @@ import {
   promoEventSource,
 } from "./promo";
 import {
+  notePlanOrderAfterReminder,
+  schedulePlanReminder,
+  stopPlanReminder,
+} from "./planReminders";
+import {
   consultPriceText,
   hideConsultHowItWorks,
   remindAboutConsentOnce,
@@ -2173,6 +2178,7 @@ export async function handleResetCommand(ctx: Context) {
     prisma.consultRequest.deleteMany({ where: { telegramId } }),
     prisma.upsellOffer.deleteMany({ where: { telegramId } }),
     prisma.quizReminder.deleteMany({ where: { telegramId } }),
+    prisma.planReminder.deleteMany({ where: { telegramId } }),
     prisma.analysisFeedback.deleteMany({ where: { telegramId } }),
     prisma.suppressedMessage.deleteMany({ where: { telegramId } }),
     prisma.answer.deleteMany({ where: { telegramId } }),
@@ -2458,6 +2464,11 @@ async function sendPlanOffer(api: Api, session: Session) {
   await logOfferEvent(session.telegramId, "offer_shown");
   await logEvent(session.telegramId, "plan_offer_shown", { attempt: session.attempt });
 
+  // Напоминание о плане: одно на человека, повторный показ срок не
+  // двигает. Планируем до отправки — если сообщение не уйдёт, человек
+  // хотя бы получит напоминание.
+  await schedulePlanReminder(session.telegramId, session.attempt);
+
   return sendStatic(api, session.chatId, offer.text, { reply_markup: offer.markup });
 }
 
@@ -2525,6 +2536,14 @@ async function handleOffer(ctx: Context, session: Session, callbackData?: string
 
   if (callbackData === "offer_plan_buy") {
     await logEvent(session.telegramId, "plan_offer_buy_clicked", { attempt: session.attempt });
+    await logOfferEvent(session.telegramId, "buy_clicked");
+    return handleBuy(ctx, session);
+  }
+
+  // Та же покупка, но свой адрес: иначе в статистике не отличить заказ
+  // по напоминанию от заказа по самому предложению.
+  if (callbackData === "offer_reminder_buy") {
+    await logEvent(session.telegramId, "plan_reminder_buy_clicked", { attempt: session.attempt });
     await logOfferEvent(session.telegramId, "buy_clicked");
     return handleBuy(ctx, session);
   }
@@ -3031,6 +3050,12 @@ export async function createPdfOrder(
   promo?: { promoCodeId: number; priceRub: number }
 ) {
   if (status === "GENERATING") await logOfferEvent(telegramId, "order_generation_started");
+
+  // План заказан: напоминать о нём больше не о чем. Если напоминание
+  // уже ушло — заказ засчитывается ему.
+  await notePlanOrderAfterReminder(telegramId);
+  await stopPlanReminder(telegramId, "план заказан");
+
   return prisma.order.create({
     data: {
       telegramId,

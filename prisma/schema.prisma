@@ -849,6 +849,11 @@ enum OfferEventType {
   plan_offer_promo
   plan_offer_consult
   plan_offer_declined
+  // Напоминание о плане через сутки после предложения.
+  plan_reminder_sent
+  plan_reminder_suppressed
+  plan_reminder_buy_clicked
+  plan_order_after_reminder
 
   // Служебное.
   closed_mode_blocked
@@ -1126,4 +1131,29 @@ model AdminAction {
   @@index([createdAt])
   @@index([entityType, entityId])
   @@index([adminId])
+}
+
+// Напоминание о плане. Одно на человека за весь путь: предложение он
+// уже видел, и второй раз догонять его мы не будем.
+//
+// Строка заводится в момент показа предложения. Все условия «не
+// отправлять» проверяются перед отправкой, а не здесь: за сутки человек
+// успевает и заказать план, и отозвать согласие.
+model PlanReminder {
+  id            Int       @id @default(autoincrement())
+  telegramId    BigInt    @unique
+  // Прохождение, по которому ушло предложение. Начал анкету заново —
+  // напоминание о прошлом разборе больше не актуально.
+  attempt       Int
+  // Когда показали предложение: от этого момента считается и срок
+  // напоминания, и потолок ожидания вопроса о разборе.
+  offerShownAt  DateTime
+  // null значит «больше не планируется»: либо уже отправлено, либо
+  // остановлено.
+  scheduledAt   DateTime?
+  sentAt        DateTime?
+  stoppedReason String?
+  createdAt     DateTime  @default(now())
+
+  @@index([scheduledAt])
 }

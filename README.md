@@ -146,6 +146,7 @@ Railway выдаст адрес вида `drema-bot-production.up.railway.app` �
 | `ANTHROPIC_API_KEY` | ключ Claude API из console.anthropic.com → API keys |
 | `ANALYSIS_MODEL` | модель шага 1, по умолчанию `claude-opus-5` |
 | `WRITER_MODEL` | модель шага 2, по умолчанию `claude-opus-5` |
+| `PLAN_REMINDER_HOURS` | через сколько часов после предложения напомнить о плане, по умолчанию `28` |
 | `PDF_PLAN_MODEL` | модель шага P1 «План», по умолчанию `claude-opus-5` |
 | `PDF_WRITER_MODEL` | модель шага P2 «Текст», по умолчанию `claude-opus-5` |
 | `ADMIN_LOGIN` | логин к веб-админке |

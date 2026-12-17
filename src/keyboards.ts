@@ -423,6 +423,21 @@ export function planOfferKeyboard(price: string, promo?: { free: boolean }): Inl
     .text("Пока не нужно", "offer_plan_decline");
 }
 
+// Кнопки напоминания о плане. Консультации и «Пока не нужно» здесь нет:
+// отказ в напоминании предлагать незачем — не ответил, значит не нужно,
+// и больше мы не напоминаем. У кнопки покупки свой адрес, чтобы в
+// статистике было видно, сколько заказов принесло именно напоминание.
+export function planReminderKeyboard(price: string, promo?: { free: boolean }): InlineKeyboard {
+  const keyboard = new InlineKeyboard()
+    .text(promo ? buyLabel(price, promo.free) : `Получить план за ${price} ₽`, "offer_reminder_buy")
+    .row()
+    .text("Посмотреть пример плана", "offer_plan_example");
+
+  if (!promo) keyboard.row().text(PROMO_BUTTON, "offer_plan_promo");
+
+  return keyboard;
+}
+
 // ── Промокод ────────────────────────────────────────────────────────
 
 // Ждём код одним сообщением. «Отмена» возвращает туда, откуда пришли.

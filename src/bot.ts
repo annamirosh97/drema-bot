@@ -15,6 +15,7 @@ import { startFeedbackScheduler } from "./feedback";
 import { paymentsEnabled } from "./payments/robokassa";
 import { startUnpaidOrdersScheduler } from "./payments/unpaid";
 import { startQuizReminderScheduler } from "./quizReminders";
+import { startPlanReminderScheduler } from "./planReminders";
 import { startSupportBot } from "./support/bot";
 import { handleDataCommand, handleUnsubscribeCommand } from "./dataCommand";
 import { loadLegalDocuments } from "./legalDocs";
@@ -169,6 +170,7 @@ async function main() {
   startFeedbackScheduler(bot.api);
   // Напоминания тем, кто остановился посреди анкеты: через 3 и 24 часа.
   startQuizReminderScheduler(bot.api);
+  startPlanReminderScheduler(bot.api);
   // Заказы, которые так и не оплатили: через неделю отменяются, чтобы
   // не занимать человеку кнопку «Купить».
   startUnpaidOrdersScheduler();
