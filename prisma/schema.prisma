@@ -843,6 +843,12 @@ enum OfferEventType {
 
   // Предложение плана после разбора.
   plan_teaser_result
+  plan_offer_shown
+  plan_offer_buy_clicked
+  plan_offer_example
+  plan_offer_promo
+  plan_offer_consult
+  plan_offer_declined
 
   // Служебное.
   closed_mode_blocked

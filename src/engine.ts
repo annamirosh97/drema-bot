@@ -95,6 +95,7 @@ import {
   multiChoiceKeyboard,
   consultRequestKeyboard,
   offerChoiceKeyboard,
+  planOfferKeyboard,
   consultHowKeyboard,
   offerConsultCardKeyboard,
   buyLabel,
@@ -452,7 +453,7 @@ export async function resendCurrentStep(ctx: Context, session: Session) {
       // анкета, с неё и продолжаем.
       return sendSummary(ctx, session.telegramId);
     case "FAKE_DOOR_OFFER":
-      return sendOfferMessages(ctx.api, session.chatId);
+      return sendPlanOffer(ctx.api, session);
     case "CSAT_RATING":
       return replyStatic(ctx, texts.csatPrompt, { reply_markup: csatKeyboard() });
     case "CSAT_FEEDBACK":
@@ -2327,8 +2328,8 @@ async function handleConsultRequestStage(
   if (messageText) {
     if (await takeConsultRequestText(ctx, session, messageText)) return;
     // Заявки, которая ждёт ответа, нет: шаг потерял смысл, возвращаем
-    // человека к офферу, чтобы он не застрял на пустом экране.
-    return sendOfferMessages(ctx.api, session.chatId);
+    // человека к предложению, чтобы он не застрял на пустом экране.
+    return sendPlanOffer(ctx.api, session);
   }
 
   return remindConsultRequestText(ctx);
@@ -2503,14 +2504,42 @@ function pdfPrice(): string {
   return formatPrice(env.PDF_PRICE_RUB);
 }
 
-// Шаг оффера — два сообщения: «Поддержка» без кнопок и «Выбор» с
-// кнопками. Карточки продуктов дальше подменяют текст второго
-// сообщения, поэтому отдельным сообщением оно и уходит.
-async function sendOfferMessages(api: Api, chatId: bigint) {
-  await sendStatic(api, chatId, texts.offerSupport);
-  await sendStatic(api, chatId, texts.offerChoice(pdfPrice(), consultPriceText()), {
-    reply_markup: offerChoiceKeyboard(),
-  });
+// Текст и кнопки предложения плана. Собираются в одном месте: сообщение
+// показывается трижды — после разбора, по /offer и при возврате из
+// карточки консультации, — и расходиться эти три показа не должны.
+//
+// От родителя зависит только цена: пункты в плане одни и те же для всех.
+async function buildPlanOffer(session: Session) {
+  const promo = await pendingPromo(session);
+  const price = promo ? formatPrice(promo.priceRub) : pdfPrice();
+
+  return {
+    text: texts.planOffer(
+      price,
+      escapeHtml(env.OFFER_URL),
+      promo ? { code: promo.promo.code, basePrice: formatPrice(promo.basePriceRub), free: isFree(promo.promo) } : undefined
+    ),
+    markup: planOfferKeyboard(price, promo ? { free: isFree(promo.promo) } : undefined),
+  };
+}
+
+async function sendPlanOffer(api: Api, session: Session) {
+  const offer = await buildPlanOffer(session);
+
+  // Предложение идёт сразу за разбором, и секундная пауза с «печатает»
+  // нужна, чтобы оно не выглядело приклеенным к последнему сообщению.
+  try {
+    await api.sendChatAction(Number(session.chatId), "typing");
+    await new Promise((resolve) => setTimeout(resolve, 1000));
+  } catch (error) {
+    // «Печатает» — украшение. Если не вышло, предложение всё равно уходит.
+    console.error(`Не удалось показать «печатает» для #${session.telegramId}:`, error);
+  }
+
+  await logOfferEvent(session.telegramId, "offer_shown");
+  await logEvent(session.telegramId, "plan_offer_shown", { attempt: session.attempt });
+
+  return sendStatic(api, session.chatId, offer.text, { reply_markup: offer.markup });
 }
 
 // Отправляет оффер вручную, командой /offer. Ни стадию сессии, ни
@@ -2519,8 +2548,11 @@ async function sendOfferMessages(api: Api, chatId: bigint) {
 // статистику, иначе покупка по такому офферу выглядела бы в /stats
 // покупкой без показа.
 export async function sendOfferTo(api: Api, telegramId: bigint, chatId: bigint) {
-  await logOfferEvent(telegramId, "offer_shown");
-  return sendOfferMessages(api, chatId);
+  const session = await prisma.session.findUnique({ where: { telegramId } });
+  if (!session) throw new Error("Сессии нет — некому показывать предложение.");
+  // chatId из аргументов важнее: команда /offer может прислать
+  // предложение в другой чат, и переписывать его сессией нельзя.
+  return sendPlanOffer(api, { ...session, chatId });
 }
 
 // Карточка продукта подменяет собой сообщение «Выбор», а «← Назад»
@@ -2554,8 +2586,12 @@ async function replaceWithCard(
   }
 }
 
+// Кнопки, которые начинают ввод промокода: одна в карточке плана и в
+// сообщении об оплате, вторая в предложении плана.
+const PROMO_ENTRY: ReadonlySet<string> = new Set(["offer_promo", "offer_plan_promo"]);
+
 async function handleOffer(ctx: Context, session: Session, callbackData?: string) {
-  if (session.stage === "PROMO_INPUT" && callbackData && callbackData !== "offer_promo") {
+  if (session.stage === "PROMO_INPUT" && callbackData && !PROMO_ENTRY.has(callbackData)) {
     await leavePromoInput(ctx, session);
   }
 
@@ -2565,6 +2601,52 @@ async function handleOffer(ctx: Context, session: Session, callbackData?: string
   }
 
   if (callbackData === "offer_promo") return startPromoInput(ctx, session);
+
+  // ── Кнопки предложения плана ──────────────────────────────────────
+
+  if (callbackData === "offer_plan_buy") {
+    await logEvent(session.telegramId, "plan_offer_buy_clicked", { attempt: session.attempt });
+    await logOfferEvent(session.telegramId, "buy_clicked");
+    return handleBuy(ctx, session);
+  }
+
+  if (callbackData === "offer_plan_example") {
+    await logEvent(session.telegramId, "plan_offer_example", { attempt: session.attempt });
+    await logOfferEvent(session.telegramId, "example_clicked");
+    return sendExamplePdf(ctx);
+  }
+
+  if (callbackData === "offer_plan_promo") {
+    await logEvent(session.telegramId, "plan_offer_promo", { attempt: session.attempt });
+    return startPromoInput(ctx, session);
+  }
+
+  // Карточка консультации подменяет текст предложения, и «← Назад»
+  // возвращает именно его. Адрес возврата разный: у старых сообщений
+  // «Выбора» он прежний, иначе их кнопки привели бы человека туда, где
+  // он никогда не был.
+  if (callbackData === "offer_plan_consult") {
+    await logEvent(session.telegramId, "plan_offer_consult", { attempt: session.attempt });
+    await logOfferEvent(session.telegramId, "offer_consult_details");
+    await logOfferEvent(session.telegramId, "consult_card_opened");
+    return replaceWithCard(
+      ctx,
+      texts.offerConsultCard(consultPriceText()),
+      offerConsultCardKeyboard(consultPriceText(), "offer_plan_back"),
+      env.SOFIA_CARD_URL
+    );
+  }
+
+  if (callbackData === "offer_plan_back") {
+    await logOfferEvent(session.telegramId, "offer_back");
+    const offer = await buildPlanOffer(session);
+    return replaceWithCard(ctx, offer.text, offer.markup);
+  }
+
+  if (callbackData === "offer_plan_decline") {
+    await logEvent(session.telegramId, "plan_offer_declined", { attempt: session.attempt });
+    return handleDecline(ctx, session);
+  }
 
   if (callbackData === "offer_consult_details") {
     await logOfferEvent(session.telegramId, "offer_consult_details");
@@ -2619,7 +2701,7 @@ async function handleOffer(ctx: Context, session: Session, callbackData?: string
 
   // Нажали кнопку старого сообщения выше по чату — молча игнорируем.
   if (callbackData) return;
-  return sendOfferMessages(ctx.api, session.chatId);
+  return sendPlanOffer(ctx.api, session);
 }
 
 // «Пока не нужно». Сообщение «Выбор» не трогаем: кнопки остаются в
@@ -3384,6 +3466,16 @@ function formatDraftMessage(heading: string, body: string): string {
   return `<b>${escapeHtml(heading)}</b>\n\n${escapeHtml(body)}`;
 }
 
+// Второе сообщение разбора с мостом к предложению плана.
+//
+// Мост — отдельный абзац в конце. Если сообщение с ним не влезает в
+// лимит Telegram, splitForTelegram режет текст по пустым строкам, и
+// мост уезжает в следующее сообщение целиком — ровно то, что нужно:
+// обрывать его посередине нельзя.
+function secondMessageWithBridge(body: string): string {
+  return `${formatDraftMessage(texts.draftHeading2, body)}\n\n${escapeHtml(texts.analysisBridge)}`;
+}
+
 // Длинное сообщение Telegram не примет (лимит 4096 символов), поэтому
 // шлём по частям. Модель просят писать короче, но подстраховаться дешевле,
 // чем потерять уже готовый разбор на отправке.
@@ -3428,10 +3520,12 @@ async function markSentAndShowOffer(api: Api, telegramId: bigint, chatId: bigint
   // не реклама. Но если согласие на данные отозвано, бот молчит совсем.
   if (!(await allowedToSend(telegramId, "SERVICE", "offer_after_analysis"))) return;
 
-  await prisma.session.update({ where: { telegramId }, data: { stage: "FAKE_DOOR_OFFER" } });
+  const session = await prisma.session.update({
+    where: { telegramId },
+    data: { stage: "FAKE_DOOR_OFFER" },
+  });
 
-  await logOfferEvent(telegramId, "offer_shown");
-  await sendOfferMessages(api, chatId);
+  await sendPlanOffer(api, { ...session, chatId });
 
   // Через сутки спросим, узнал ли родитель в разборе своего малыша.
   // Планируем здесь: это момент, когда разбор действительно ушёл.
@@ -3449,7 +3543,7 @@ export async function deliverRecommendation(
 ) {
   try {
     await sendLongMessage(api, chatId, formatDraftMessage(texts.draftHeading1, messages[0]), true);
-    await sendLongMessage(api, chatId, formatDraftMessage(texts.draftHeading2, messages[1]), true);
+    await sendLongMessage(api, chatId, secondMessageWithBridge(messages[1]), true);
   } catch (error) {
     // Ошибку пробрасываем: админу она нужна, чтобы понять, что разбор
     // не дошёл. Статистике нужен сам факт, а очереди — текст ошибки.
@@ -3502,7 +3596,7 @@ export async function sendApprovedRecommendation(
 
   try {
     await sendLongMessage(api, chatId, formatDraftMessage(texts.draftHeading1, recommendation.message1), true);
-    await sendLongMessage(api, chatId, formatDraftMessage(texts.draftHeading2, recommendation.message2), true);
+    await sendLongMessage(api, chatId, secondMessageWithBridge(recommendation.message2), true);
   } catch (error) {
     await logOfferEvent(telegramId, "analysis_send_failed");
     await saveDeliveryError(telegramId, error);

@@ -400,6 +400,29 @@ export function buyLabel(price: string, free?: boolean): string {
   return free ? "Получить план" : `Купить за ${price} ₽`;
 }
 
+// Предложение плана сразу после разбора. Пять кнопок по одной в строке:
+// на телефоне две в ряд обрезаются, а читать их приходится в тот момент,
+// когда человек только дочитал разбор.
+//
+// Без промокода кнопка покупки называется «Получить план за N ₽», а не
+// «Купить»: в этом сообщении план ещё ни разу не назван товаром, и
+// «Купить» здесь звучит резче, чем нужно. С применённым промокодом
+// подпись та же, что в карточке плана, — там правила цены общие.
+export function planOfferKeyboard(price: string, promo?: { free: boolean }): InlineKeyboard {
+  const keyboard = new InlineKeyboard()
+    .text(promo ? buyLabel(price, promo.free) : `Получить план за ${price} ₽`, "offer_plan_buy")
+    .row()
+    .text("Посмотреть пример плана", "offer_plan_example")
+    .row();
+
+  if (!promo) keyboard.text(PROMO_BUTTON, "offer_plan_promo").row();
+
+  return keyboard
+    .text("💬 Консультация со специалистом", "offer_plan_consult")
+    .row()
+    .text("Пока не нужно", "offer_plan_decline");
+}
+
 // ── Промокод ────────────────────────────────────────────────────────
 
 // Ждём код одним сообщением. «Отмена» возвращает туда, откуда пришли.
@@ -432,11 +455,11 @@ export function paymentKeyboard(price: string, url: string, withPromo = false): 
 
 // Карточка консультации. Имени специалиста на кнопке нет намеренно:
 // оно живёт в тексте карточки, а кнопка остаётся про формат услуги.
-export function offerConsultCardKeyboard(price: string): InlineKeyboard {
+export function offerConsultCardKeyboard(price: string, back = "offer_back"): InlineKeyboard {
   return new InlineKeyboard()
     .text("Оставить заявку", "offer_consult_how")
     .row()
-    .text("← Назад", "offer_back");
+    .text("← Назад", back);
 }
 
 // ── Предложение консультации после покупки плана ────────────────────
