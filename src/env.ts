@@ -191,7 +191,8 @@ export const env = {
   SUPPORT_BOT_USERNAME: (process.env.SUPPORT_BOT_USERNAME ?? "").replace(/^@/, ""),
   // Свои аккаунты: тестирование идёт в боевом боте, и эти прохождения
   // не должны попадать в статистику. На запись событий не влияет —
-  // фильтруют запросы воронки (см. analytics/funnel.sql).
+  // фильтруют запросы: /stats (см. internalTelegramIds в admin.ts) и
+  // analytics/funnel.sql. ADMIN_TELEGRAM_ID добавляется к списку там же.
   INTERNAL_TELEGRAM_IDS: (process.env.INTERNAL_TELEGRAM_IDS ?? "")
     .split(",")
     .map((id) => id.trim())

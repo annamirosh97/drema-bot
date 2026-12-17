@@ -179,7 +179,7 @@ Railway выдаст адрес вида `drema-bot-production.up.railway.app` �
 | `TEAM_TELEGRAM_ID` | куда слать карточки заявок. Аккаунт должен нажать `/start` у бота |
 | `CONSULT_SPECIALIST_TELEGRAM_ID` | Telegram ID Софии. Задан — пакет заявки уходит и ей |
 | `CONSULT_REQUEST_TIMEOUT_MIN` | через сколько минут считать заявку законченной, если контакт есть, а ответа на «что обсудить» нет (по умолчанию `30`) |
-| `INTERNAL_TELEGRAM_IDS` | свои аккаунты: их прохождения не попадают в воронку `analytics/funnel.sql` |
+| `INTERNAL_TELEGRAM_IDS` | свои аккаунты: их прохождения не попадают в `/stats` и в воронку `analytics/funnel.sql`. `ADMIN_TELEGRAM_ID` добавляется к списку сам |
 | `SLA_PROMISE_HOURS` / `SLA_WARN_HOURS` / `SLA_DANGER_HOURS` | пороги ожидания в очереди админки (по умолчанию `24`, `12`, `20`) |
 | `QUIZ_REMINDER_1_HOURS` / `QUIZ_REMINDER_2_HOURS` | через сколько часов напомнить о незаконченной анкете (по умолчанию `3` и `24`) |
 | `REMINDER_WINDOW_START` / `REMINDER_WINDOW_END` | часы по Москве для напоминаний и отложенных вопросов (по умолчанию `10` и `21`) |

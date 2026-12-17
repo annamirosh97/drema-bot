@@ -28,6 +28,29 @@ function isAdmin(ctx: Context): boolean {
 
 // Аргумент почти всех админских команд — telegram_id. null означает,
 // что его не передали или передали не число.
+// Свои аккаунты: команда тестирует в боевом боте, и эти прохождения не
+// должны попадать в /stats — на двенадцати родителях один свой прогон
+// сдвигает конверсию на восемь процентов.
+//
+// Админ в списке всегда: он по определению не клиент, а вписать себя в
+// INTERNAL_TELEGRAM_IDS легко забыть.
+//
+// Фильтруем в запросах, а не при записи: события пишутся всем, иначе
+// нельзя было бы разобрать собственный тестовый прогон в карточке
+// родителя и в журнале согласий.
+export function internalTelegramIds(): bigint[] {
+  const raw = new Set([...env.INTERNAL_TELEGRAM_IDS, env.ADMIN_TELEGRAM_ID]);
+  const ids: bigint[] = [];
+  for (const id of raw) {
+    try {
+      ids.push(BigInt(id.trim()));
+    } catch {
+      console.warn(`INTERNAL_TELEGRAM_IDS: «${id}» не похоже на telegram id, пропускаю.`);
+    }
+  }
+  return ids;
+}
+
 function parseTelegramId(raw?: string): bigint | null {
   const value = raw?.trim();
   if (!value) return null;
@@ -408,6 +431,9 @@ export function buildQuizReminderBlock(
 export function promoBlock(data: {
   codes: { code: string; type: string; percent: number | null; maxUses: number | null }[];
   usedByCode: Map<string, number>;
+  // Сколько из использований кода — свои тестовые прогоны. Общий
+  // счётчик их включает: лимит они съедают по-настоящему.
+  ownUsedByCode?: Map<string, number>;
   events: { type: string; source: string | null }[];
   orders: { code: string | null; paidAt: Date | null; priceRub: number; isTestPayment: boolean }[];
   days: number;
@@ -432,8 +458,11 @@ export function promoBlock(data: {
         ? `бесплатных планов: ${free.length}`
         : `оплатили: ${paid.length} · выручка: ${revenue} ₽`;
 
+    const ownUsed = data.ownUsedByCode?.get(c.code) ?? 0;
+
     return (
-      `  ${c.code} · ${discount} · использовано ${data.usedByCode.get(c.code) ?? 0} · ${limit}\n` +
+      `  ${c.code} · ${discount} · использовано ${data.usedByCode.get(c.code) ?? 0}` +
+      `${ownUsed ? ` (из них свои: ${ownUsed})` : ""} · ${limit}\n` +
       `    вводили: ${entered.length}${failed ? ` (неудачно: ${failed})` : ""}\n` +
       `    заказов по коду: ${orders.length} · ${result}`
     );
@@ -854,6 +883,12 @@ export function registerAdminCommands(bot: Bot) {
     const days = Math.max(1, Number(ctx.match?.toString().trim()) || FUNNEL_DAYS);
     const since = new Date(Date.now() - days * 24 * 3_600_000);
 
+    // Свои прохождения из статистики исключаем. Пустой notIn Prisma
+    // понимает как «ничего не исключать», так что отдельная ветка на
+    // случай пустого списка не нужна.
+    const own = internalTelegramIds();
+    const notOwn = { telegramId: { notIn: own } };
+
     const [
       total,
       completed,
@@ -874,21 +909,21 @@ export function registerAdminCommands(bot: Bot) {
       promoUsed,
       promoOrders,
     ] = await Promise.all([
-      prisma.session.count(),
-      prisma.session.count({ where: { status: "completed" } }),
+      prisma.session.count({ where: notOwn }),
+      prisma.session.count({ where: { status: "completed", ...notOwn } }),
       // Отказы теперь считаем по журналу согласий: кнопка «Пока не
       // готовы» на «Условиях» убрана, и статус declined больше не
       // проставляется — он остался только у старых сессий.
       prisma.consentRecord.findMany({
-        where: { type: "PD_PROCESSING" },
+        where: { type: "PD_PROCESSING", ...notOwn },
         orderBy: { createdAt: "desc" },
         select: { telegramId: true, action: true },
       }),
-      prisma.offerEvent.findMany({ select: { telegramId: true, type: true } }),
+      prisma.offerEvent.findMany({ where: notOwn, select: { telegramId: true, type: true } }),
       // Оплаты: конверсию считаем за всё время, как и остальную
       // воронку оффера, а выручку — за выбранный период.
       prisma.order.findMany({
-        where: { paidAt: { not: null } },
+        where: { paidAt: { not: null }, ...notOwn },
         select: {
           telegramId: true,
           paidAt: true,
@@ -897,8 +932,8 @@ export function registerAdminCommands(bot: Bot) {
           priceRub: true,
         },
       }),
-      prisma.order.groupBy({ by: ["status"], _count: true }),
-      prisma.consultRequest.groupBy({ by: ["status"], _count: true }),
+      prisma.order.groupBy({ by: ["status"], _count: true, where: notOwn }),
+      prisma.consultRequest.groupBy({ by: ["status"], _count: true, where: notOwn }),
       // Обезличенный счётчик ухода с экрана здоровья: по дням, без
       // привязки к людям. За 30 дней — чтобы цифра была про сейчас.
       prisma.dailyCounter.findMany({
@@ -908,20 +943,21 @@ export function registerAdminCommands(bot: Bot) {
         },
       }),
       prisma.offerEvent.findMany({
-        where: { createdAt: { gte: since } },
+        where: { createdAt: { gte: since }, ...notOwn },
         select: { telegramId: true, type: true, source: true },
       }),
       // Обратная связь за тот же период, что и воронка: один /stats —
       // один период, иначе цифры в нём начали бы жить по разным часам.
-      prisma.analysisFeedback.findMany({ where: { createdAt: { gte: since } } }),
-      prisma.pdfFeedback.findMany({ where: { createdAt: { gte: since } } }),
+      prisma.analysisFeedback.findMany({ where: { createdAt: { gte: since }, ...notOwn } }),
+      prisma.pdfFeedback.findMany({ where: { createdAt: { gte: since }, ...notOwn } }),
       prisma.answer.findMany({
-        where: { questionNumber: 1 },
+        where: { questionNumber: 1, ...notOwn },
         orderBy: { createdAt: "asc" },
         select: { telegramId: true, answerText: true },
       }),
       prisma.pdfDraft.findMany({ select: { orderId: true, editedContent: true } }),
       prisma.consultRequest.findMany({
+        where: notOwn,
         select: {
           telegramId: true,
           source: true,
@@ -937,7 +973,7 @@ export function registerAdminCommands(bot: Bot) {
       // На каких вопросах останавливаются: берём те прохождения, где
       // первое напоминание за период уже ушло.
       prisma.quizReminder.findMany({
-        where: { reminder1SentAt: { gte: since } },
+        where: { reminder1SentAt: { gte: since }, ...notOwn },
         select: { reminder1QuestionNumber: true },
       }),
       prisma.promoCode.findMany({
@@ -946,12 +982,18 @@ export function registerAdminCommands(bot: Bot) {
       }),
       // Использования — за всё время: это про лимит кода, а не про
       // период. Остальное в блоке — за период, как вся воронка.
+      //
+      // Свои прохождения здесь НЕ исключаются, в отличие от остальных
+      // запросов: лимит кода они съедают по-настоящему, и показать
+      // «использовано 2 из 20», когда на деле занято 3 места, значит
+      // соврать о том, сколько кодов осталось раздать. Свои считаются
+      // отдельно и выводятся пометкой.
       prisma.promoRedemption.findMany({
         where: { usedAt: { not: null } },
-        select: { promoCodeId: true, usedAt: true },
+        select: { promoCodeId: true, usedAt: true, telegramId: true },
       }),
       prisma.order.findMany({
-        where: { promoCodeId: { not: null }, createdAt: { gte: since } },
+        where: { promoCodeId: { not: null }, createdAt: { gte: since }, ...notOwn },
         select: {
           priceRub: true,
           paidAt: true,
@@ -1015,14 +1057,21 @@ export function registerAdminCommands(bot: Bot) {
 
     const codeById = new Map(promoCodes.map((c) => [c.id, c.code]));
     const usedByCode = new Map<string, number>();
+    const ownUsedByCode = new Map<string, number>();
+    const ownIds = new Set(own.map(String));
     for (const row of promoUsed) {
       const code = codeById.get(row.promoCodeId);
-      if (code) usedByCode.set(code, (usedByCode.get(code) ?? 0) + 1);
+      if (!code) continue;
+      usedByCode.set(code, (usedByCode.get(code) ?? 0) + 1);
+      if (ownIds.has(String(row.telegramId))) {
+        ownUsedByCode.set(code, (ownUsedByCode.get(code) ?? 0) + 1);
+      }
     }
 
     const promoText = promoBlock({
       codes: promoCodes,
       usedByCode,
+      ownUsedByCode,
       events: funnelEvents,
       orders: promoOrders.map((o) => ({
         code: o.promoCode?.code ?? null,
@@ -1121,8 +1170,13 @@ export function registerAdminCommands(bot: Bot) {
     const byStatus = (rows: { status: string; _count: number }[], empty: string) =>
       rows.map((row) => `  ${row.status}: ${row._count}`).join("\n") || `  ${empty}`;
 
+    const ownNote =
+      `Свои аккаунты исключены: ${own.length} (${own.join(", ")}).\n` +
+      `Список — ADMIN_TELEGRAM_ID и INTERNAL_TELEGRAM_IDS.\n\n`;
+
     await ctx.reply(
-      buildOnboardingFunnel(funnelEvents, days) +
+      ownNote +
+        buildOnboardingFunnel(funnelEvents, days) +
         `\n\n${buildExampleBlock(funnelEvents, days)}` +
         `\n\n${buildMenuBlock(funnelEvents, days)}` +
         `\n\n${buildQuizReminderBlock(funnelEvents, quizStops.map((r) => r.reminder1QuestionNumber), days)}` +
@@ -1143,7 +1197,7 @@ export function registerAdminCommands(bot: Bot) {
         `\n\nВсего пользователей: ${total}\n` +
         `Дали согласие на обработку данных: ${granted}\n` +
         `Отказались на согласии: ${declined}\n` +
-        `Ушли с экрана здоровья за 30 дней: ${healthExits}\n` +
+        `Ушли с экрана здоровья за 30 дней: ${healthExits} (со своими)\n` +
         `Завершили анкету: ${completed}\n\n` +
         `Экран выбора показан: ${shown.size}\n` +
         `Открыли карточку плана: ${pdfCard.size} (${pct(pdfCard.size, shown.size)})\n` +
